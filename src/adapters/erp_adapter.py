@@ -8,7 +8,7 @@ import time
 from typing import Any, Iterator, Mapping, Sequence
 
 from src.adapters.erp_client import ERPClient
-from src.adapters.erp_contracts import ERPContract, get_contract, listable_contracts
+from src.adapters.erp_contracts import MAX_LIMIT, ERPContract, get_contract, listable_contracts
 from src.domain.errors import DomainError, ERPError, ERPValidationError
 from src.domain.models import ERPPage
 
@@ -49,17 +49,18 @@ class ERPAdapter:
         contract_key: str,
         params: Mapping[str, Any] | None = None,
         *,
-        page_size: int = 200,
+        page_size: int | None = None,
         max_pages: int | None = None,
     ) -> Iterator[dict[str, Any]]:
-        """按 offset/limit 翻页遍历；page_size 上限 200，max_pages 防止误遍历百万级表。"""
+        """按 offset/limit 翻页遍历；默认取契约上限（≤200），max_pages 防止误遍历百万级表。"""
         contract = get_contract(contract_key)
         if not contract.paginated:
             raise ERPValidationError(f"接口 {contract.key} 非分页接口，请使用 query_raw")
         base = contract.validate_params(params)
         if "limit" in base or "offset" in base:
             raise ERPValidationError(f"接口 {contract.key} 的 limit/offset 由分页遍历控制，请勿在 params 中传入")
-        size = contract.validate_params({"limit": page_size})["limit"]
+        desired = min(MAX_LIMIT, contract.max_limit) if page_size is None else page_size
+        size = contract.validate_params({"limit": desired})["limit"]
         fetched = 0
         page_no = 0
         while True:

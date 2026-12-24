@@ -133,7 +133,7 @@ def capture_erp_snapshot(
     as_of: Any,
     contract_keys: Sequence[str],
     params_by_key: Mapping[str, Mapping[str, Any]] | None = None,
-    page_size: int = 200,
+    page_size: int | None = None,
     max_pages: int | None = None,
 ) -> Snapshot:
     """按契约采集同一观察日的数据集并登记快照。大数据量接口请务必给 params 条件下推。"""

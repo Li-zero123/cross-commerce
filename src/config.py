@@ -45,6 +45,9 @@ class Settings:
     llm_base_url: str = ""
     llm_model: str = ""
     write_side_enabled: bool = False
+    erp_budget_cny: str = "10000"
+    erp_demo_as_of: str = "2026-03-31"
+    erp_demo_sku: str = "TEE-RD-S"
     golden_dir: Path = GOLDEN_DIR
 
     def erp_credentials_ready(self) -> bool:
@@ -66,6 +69,9 @@ class Settings:
             "llm_configured": bool(self.llm_api_key),
             "llm_model": self.llm_model or "(未配置)",
             "write_side_enabled": self.write_side_enabled,
+            "erp_budget_cny": self.erp_budget_cny,
+            "erp_demo_as_of": self.erp_demo_as_of,
+            "erp_demo_sku": self.erp_demo_sku,
         }
 
 
@@ -96,4 +102,7 @@ def load_settings(
         llm_base_url=env.get("LLM_BASE_URL", ""),
         llm_model=env.get("LLM_MODEL", ""),
         write_side_enabled=_as_bool(env.get("ERP_WRITE_SIDE_ENABLED"), False),
+        erp_budget_cny=env.get("ERP_BUDGET_CNY", "10000"),
+        erp_demo_as_of=env.get("ERP_DEMO_AS_OF", "2026-03-31"),
+        erp_demo_sku=env.get("ERP_DEMO_SKU", "TEE-RD-S"),
     )

@@ -51,11 +51,33 @@ def test_rules_golden_page_all_pass():
     assert at.error == []
 
 
-def test_all_agent_skeleton_pages_render_without_exception():
+def test_remaining_agent_skeleton_pages_render_without_exception():
     at = _app()
-    for page in AGENT_PAGES:
+    for page in AGENT_PAGES[1:]:
         at.radio[0].set_value(page).run()
         assert not at.exception, f"{page} 渲染异常: {at.exception}"
         assert any(page in h.value for h in at.header)
         assert len(at.button) >= 1
         assert all(b.disabled for b in at.button)
+
+
+def test_replenishment_page_runs_demo_and_approval_flow():
+    at = _app()
+    at.radio[0].set_value("自动补货 Agent").run()
+    assert not at.exception
+    assert any("自动补货 Agent" in h.value for h in at.header)
+    run_buttons = [b for b in at.button if b.label.startswith("运行自动补货 Agent")]
+    assert len(run_buttons) == 1 and not run_buttons[0].disabled
+    run_buttons[0].click().run()
+    assert not at.exception
+    assert any("PENDING_APPROVAL" in s.value for s in at.metric or [])
+    assert any("2808.00" in s.value for s in at.metric or [])
+    approve_buttons = [b for b in at.button if b.label == "批准"]
+    assert len(approve_buttons) == 1
+    approve_buttons[0].click().run()
+    assert not at.exception
+    resume_buttons = [b for b in at.button if b.label.startswith("resume")]
+    assert len(resume_buttons) == 1
+    resume_buttons[0].click().run()
+    assert not at.exception
+    assert any("EXECUTED_LOCAL" in s.value for s in at.metric or [])

@@ -19,7 +19,7 @@ class ERPPort(Protocol):
         contract_key: str,
         params: Mapping[str, Any] | None = None,
         *,
-        page_size: int = 200,
+        page_size: int | None = None,
         max_pages: int | None = None,
     ) -> Iterator[dict[str, Any]]: ...
 

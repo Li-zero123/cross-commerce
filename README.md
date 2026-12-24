@@ -2,8 +2,10 @@
 
 Phase 1 已完成：Streamlit 工作台骨架 + 26 个 ERP 接口只读适配层 + 领域端口/金样仓储 + 一致性快照缓存 + 测试与真实只读冒烟。
 Phase 2 已完成：确定性规则引擎（补货/供应商/利润与汇率/对账/广告/退货/知识引用）+ 控制面（风险分级/自治矩阵/策略版本/审批状态机/动作账本/RBAC）+ 16 项金样自检。
+Phase 3 第一批（自动补货）已完成：端到端编排、演示/真实 ERP/离线金样三数据源、本地草稿与审批检查点、动作账本与确定性解释，Streamlit 页面已上线。
 
 - 业务基准：`docs/00_跨境电商 Agent 平台需求规格说明书.md`（V1.2）
+- 补货指标口径：`docs/02_replenishment_decision_parameters.md`
 - 开发流程计划书：`output/20261223_agent_plan/stage3/跨境电商Agent平台开发流程计划书.docx`
 - 9 个补齐接口契约：`docs/ERP接口契约补齐_9接口.md`
 - 源 `docs/ERP接口测试记录.xlsx` **只读，未修改**
@@ -34,6 +36,9 @@ src/
     erp_client.py           token 获取与刷新、Bearer、白名单、重试、错误封套、TLS
     erp_adapter.py          ERPPort 实现：query / iter_items / query_raw / probe_all
     llm_stub.py             LLM 未配置时的显式降级占位
+  agents/
+    replenishment_inputs.py 演示金样 / 真实 ERP / 离线金样三输入构造（口径对齐参数说明）
+    replenishment.py        自动补货 Agent 编排：停止短路、审批、检查点、账本、解释
   repositories/
     memory.py               金样 JSON 仓储 + 草稿仓储（同键同内容幂等）
     snapshot.py             TTLCache、SnapshotStore、capture_erp_snapshot
@@ -52,7 +57,7 @@ src/
     knowledge.py            规则适用性、冲突处理、引用支持性核验
     golden.py               16 项验收金样自检（离线）
   interface/
-    streamlit_app.py        工作台：系统自检/接口探测/契约台账 + 规则金样自检 + 7 Agent 骨架页
+    streamlit_app.py        工作台：系统自检/接口探测/契约台账 + 规则金样自检 + 自动补货 Agent + 6 Agent 骨架页
 data/golden/                只读金样示例数据
 scripts/smoke_erp.py        26 接口真实只读冒烟
 tests/                      pytest 单元/契约/界面测试（离线）
@@ -71,6 +76,9 @@ cp .env.example .env
 ERP_APP_ID=your_erp_admin_user
 ERP_APP_SECRET=your_erp_admin_password
 ERP_VERIFY_SSL=false   # 仅测试环境：模拟 ERP 使用自签名证书；生产必须 true
+ERP_BUDGET_CNY=10000   # 自动补货预算上限（超预算即停，不擅自减量）
+ERP_DEMO_AS_OF=2026-03-31
+ERP_DEMO_SKU=TEE-RD-S
 ```
 
 凭据只从环境变量/.env 读取，不写入代码、文档或日志。
@@ -83,19 +91,21 @@ streamlit run src/interface/streamlit_app.py
 
 - 「系统状态与接口探测」页：脱敏配置、ERP 连接自检（health / 认证 / me）、25 个只读 GET 接口真实探测、26 接口契约台账、缓存与快照状态。
 - 「规则引擎金样自检」页：离线运行 16 项 ACC 金样（补货/供应商/利润桥/汇率/多 SKU/敏感性/广告漏斗与加权/退货率/引用核验/零分母/控制面）。
-- 7 个 Agent 页面为骨架：展示目标、依赖契约与参数表单，提交按钮禁用，编排逻辑在 Phase 3 启用。
+- 「自动补货 Agent」页（Phase 3 已上线）：三种数据源（演示 SKU `TEE-RD-S @ 2026-03-31` / 真实 ERP 只读 GET / 离线金样 JSON），展示决策计算链、库存事实、Pipeline 步骤、供应商评分、采购草稿与审批单、到货跟踪、账本与解释；支持审批/驳回与 resume 检查点恢复（仅本地回执，不写 ERP）。
+- 其余 6 个 Agent 页面为骨架：展示目标、依赖契约与参数表单，提交按钮禁用，编排逻辑在后续批次启用。
 
 ## 测试与冒烟
 
 ```bash
-python -m pytest                      # 135 tests（离线，含 Streamlit AppTest 渲染）
+python -m pytest                      # 146 tests（离线，含 Streamlit AppTest 渲染与审批流）
 python scripts/smoke_erp.py --json-out output/phase1_smoke_erp_report.json
 ```
 
 最新实测结果：
 
-- `pytest`：135 passed（Phase 1 契约/客户端/仓储 + Phase 2 规则/控制面/金样 + Streamlit 页面）
+- `pytest`：146 passed（Phase 1 契约/客户端/仓储 + Phase 2 规则/控制面/金样 + Phase 3 自动补货编排 + Streamlit 页面）
 - 金样自检：**16/16 PASS**（ACC-011/012/013/017/026/028/029/030/032/033/034/037/038/042/043/045）
+- 演示 SKU 勾稽：`daily_avg=4`、`target_qty=136`、`target_arrival_date=2026-04-20`、`net_gap=51`、`suggested_qty=72`、`cargo_value=2808.00`、`approval_route=auto`；库存事实 `on_hand=15 / fba=70 / reserved=90 / unavailable=114`（与 `docs/02_replenishment_decision_parameters.md` §三一致）
 - 冒烟：**26/26 PASSED**（认证 1 + 只读 GET 25；含 `ad-report` 裸调用 200）
 - 仅调用 `POST /api/auth-server/oauth/access-token` 与只读 GET；未调用任何采购写接口
 
@@ -119,7 +129,7 @@ python scripts/smoke_erp.py --json-out output/phase1_smoke_erp_report.json
 
 ## 只读与口径纪律
 
-1. 严格参数白名单：未知参数本地直接拒绝，不发请求；`limit` 1–200、`offset >= 0`。
+1. 严格参数白名单：未知参数本地直接拒绝，不发请求；`limit` 1–200（`supplier-quotes` 实测上限 100）、`offset >= 0`。
 2. `ad-report` 无必填参数，不接受 `limit`；`metrics` 是展示型字符串，计算取 `ad-traffic._cents`。
 3. 汇率证据 `evidence_status=missing` / `rate=null` → 缺汇率即停；不得用 `/exchange-rates` 回填历史订单。
 4. 金额统一 Decimal；零分母返回 `None`（null），不返回 0% 或无穷大。
@@ -137,11 +147,23 @@ python scripts/smoke_erp.py --json-out output/phase1_smoke_erp_report.json
 | 一致性快照与缓存（ERP 查询 TTL + 选品 6h TTL） | 完成 |
 | 26 接口空参数/最小参数只读冒烟 | 26/26 通过 |
 
+## Phase 3 第一批：自动补货 Agent（FR-019 ~ FR-041）
+
+| 环节 | 实现 | 关键口径 |
+|---|---|---|
+| 输入构造 | `agents/replenishment_inputs.py` | 演示金样（严格复现参数说明 §三 TEE-RD-S @ 2026-03-31）、真实 ERP（条件下推 `/sales-orders`，`/shipments` 无 SKU 粒度数量时保守不抵扣）、离线金样 JSON |
+| 决策与库存事实 | `agents/replenishment.py` + `rules/replenishment.py` | 决策计算链 9 字段 + 库存事实 4 字段；`status` 输出 `ok`/`stop`；`approval_route` 按金额档位；净缺口只扣可售 `on_hand + fba + 有效在途` |
+| 停止短路 | 同上 | 8 类停止码命中即 `STOPPED`、落检查点与账本，不建草稿、不擅自减量 |
+| 供应商 | `rules/suppliers.py` | 合规硬过滤 + 40/30/20/10 加权；无合规供应商即 `no_compliant_supplier` |
+| 采购草稿与幂等 | `MemoryDraftRepository` | 同幂等键同内容返回同一回执，重复运行复用既有草稿与审批单；同键换数量 → `idempotency_conflict` |
+| 审批与检查点 | `ApprovalMachine` + `CheckpointStore` | `PENDING_APPROVAL` → `APPROVED` → `resume`（仅 `LOCAL-DRAFT-ONLY` 本地回执，未写 ERP）；多级审批需全体成员批准；`buyer` 不可 resume |
+| 解释与账本 | `explain_run` + `ActionLedger` | 确定性拼装只解释不演算；每条账本盖章 `policy_version`、审批引用、幂等键 |
+
 ## 已知限制与下一步
 
-- Phase 2 交付为纯 Python 规则与控制面库；7 个 Agent 的编排、ERP 取数串联与提交按钮在 Phase 3 启用。
+- 自动补货在真实 ERP 下以 `/sales-orders` 30 天窗口下推聚合销量；`/shipments` 无 SKU 过滤与 SKU 粒度数量，默认保守不抵扣（可在 `build_erp_inputs(include_shipments=True)` 显式开启扫描）。当前 ERP 历史日期无有效报价时会诚实停止于 `no_compliant_supplier`。
 - 低样本默认阈值 50 件为可配置保护值（规格未给固定数值）；引用核验基于确定性表述规则（可申请/已批准/已退款/保证到账），不替代语义模型。
-- LLM 适配器为占位（未配置时显式降级）；选品外部数据源在 Phase 3 接入。
-- 金样仓储仅含少量示例数据；草稿存储为内存态，重启清空（无数据库持久化，符合当前版本范围）。
-- Git 仓库与 CI 配置尚未初始化（目录当前无 `.git`）。
-- 下一步 Phase 3（7 Agent 分批「写→验→报」）与 Phase 4（工作台完整版）。
+- LLM 适配器为占位（未配置时显式降级）；选品外部数据源在后续批次接入。
+- 金样仓储仅含少量示例数据；草稿、审批单与检查点均为内存态，重启清空（无数据库持久化，符合当前版本范围）。
+- Git 已初始化并推送至 `https://github.com/Li-zero123/cross-commerce.git`；CI 尚未初始化。
+- 下一步 Phase 3 后续批次（财务对账 / 广告经营 / 智能售后 / 选品分析 / 库存优化 / 销量预测）与 Phase 4 工作台完整版。

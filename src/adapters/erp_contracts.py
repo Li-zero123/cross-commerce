@@ -182,7 +182,8 @@ _CONTRACTS: tuple[ERPContract, ...] = (
         description="报价与版本历史（取最新 version + enabled）",
         method="GET", path="/api/v1/supplier-quotes", auth="bearer",
         params=("quote_no", "supplier_code", "sku", "history", "limit", "offset"),
-        notes=("business key: 最新 version + enabled",),
+        max_limit=100,
+        notes=("business key: 最新 version + enabled", "实测分页上限 limit=100（>100 返回 400 分页参数越界）"),
     ),
     ERPContract(
         key="replenishment", index=10, name="补货建议", category="补货",
