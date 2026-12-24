@@ -1,0 +1,20 @@
+{
+  "items": [
+    {
+      "id": 1,
+      "supplier_code": "SUP-A",
+      "name": "示例供应商A",
+      "level": "B",
+      "compliance": "ok",
+      "status": "enabled"
+    },
+    {
+      "id": 2,
+      "supplier_code": "SUP-B",
+      "name": "示例供应商B",
+      "level": "A",
+      "compliance": "ok",
+      "status": "enabled"
+    }
+  ]
+}

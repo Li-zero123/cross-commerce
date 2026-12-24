@@ -1,0 +1,13 @@
+{
+  "items": [
+    {
+      "id": 7001,
+      "shipment_id": "FBA15DEMO001",
+      "shipment_name": "示例在途货件",
+      "sku": "DRS-RD-S",
+      "quantity": 200,
+      "status": "confirmed",
+      "expected_arrival_date": "2026-12-30"
+    }
+  ]
+}

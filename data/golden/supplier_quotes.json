@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "id": 501,
+      "quote_no": "Q-2026-001",
+      "supplier_code": "SUP-A",
+      "sku": "DRS-RD-S",
+      "unit_price": "14.20",
+      "moq": 100,
+      "lead_days": 10,
+      "version": 2,
+      "enabled": true
+    },
+    {
+      "id": 502,
+      "quote_no": "Q-2026-002",
+      "supplier_code": "SUP-B",
+      "sku": "DRS-RD-S",
+      "unit_price": "15.60",
+      "moq": 50,
+      "lead_days": 5,
+      "version": 1,
+      "enabled": true
+    }
+  ]
+}

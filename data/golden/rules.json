@@ -1,0 +1,22 @@
+{
+  "items": [
+    {
+      "rule_id": "BR-REPLENISH-001",
+      "domain": "replenishment",
+      "name": "补货净缺口公式",
+      "status": "published",
+      "effective_from": "2026-01-01",
+      "version": 1,
+      "content": "目标库存=日均销量×(交期+安全天数)；净缺口=max(0,目标库存-现存-FBA-有效在途)；建议量=ceil(max(净缺口,MOQ)÷箱规)×箱规"
+    },
+    {
+      "rule_id": "BR-RETURN-001",
+      "domain": "after_sales",
+      "name": "退货率口径",
+      "status": "published",
+      "effective_from": "2026-01-01",
+      "version": 1,
+      "content": "退货率=退货数量÷同口径履约数量；分母缺失标未知，不补 0"
+    }
+  ]
+}

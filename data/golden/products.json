@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "id": 1001,
+      "sku": "DRS-RD-S",
+      "name": "碎花连衣裙 酒红 S",
+      "category": "dress",
+      "cost": "12.50",
+      "price": "38.69",
+      "moq": 100,
+      "procurement_lead_days": 12,
+      "default_carton_qty": 20,
+      "supplier_name": "示例供应商A"
+    },
+    {
+      "id": 1002,
+      "sku": "PNT-BK-XXL",
+      "name": "高腰直筒裤 黑色 XXL",
+      "category": "pants",
+      "cost": "15.80",
+      "price": "45.99",
+      "moq": 80,
+      "procurement_lead_days": 18,
+      "default_carton_qty": 16,
+      "supplier_name": "示例供应商B"
+    }
+  ]
+}

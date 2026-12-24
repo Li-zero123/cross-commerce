@@ -1,0 +1,14 @@
+{
+  "items": [
+    {
+      "id": 8001,
+      "order_sn": "SO-DEMO-0001",
+      "order_time": "2026-12-01T08:00:00+00:00",
+      "status": "shipped",
+      "currency": "USD",
+      "item_list": [
+        {"sku": "DRS-RD-S", "quantity": 2, "price": "38.69"}
+      ]
+    }
+  ]
+}

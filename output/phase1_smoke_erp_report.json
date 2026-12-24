@@ -1,0 +1,442 @@
+{
+  "generated_at": "2026-12-24T04:53:14+00:00",
+  "base_url": "https://47.107.76.124/lingxing-erp",
+  "mode": "readonly",
+  "write_side_enabled": false,
+  "passed": 26,
+  "total": 26,
+  "rows": [
+    {
+      "index": 1,
+      "key": "health",
+      "name": "健康检查",
+      "category": "系统",
+      "method": "GET",
+      "path": "/api/health",
+      "params": {},
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 10,
+      "total": null,
+      "items": null,
+      "error": null
+    },
+    {
+      "index": 2,
+      "key": "access_token",
+      "name": "本地认证获取 access-token",
+      "method": "POST",
+      "path": "/api/auth-server/oauth/access-token",
+      "params": {
+        "appId": "<redacted>",
+        "appSecret": "<redacted>"
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 238,
+      "total": null,
+      "items": null,
+      "error": null
+    },
+    {
+      "index": 3,
+      "key": "me",
+      "name": "当前管理员信息",
+      "category": "认证",
+      "method": "GET",
+      "path": "/api/v1/me",
+      "params": {},
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 14,
+      "total": null,
+      "items": null,
+      "error": null
+    },
+    {
+      "index": 4,
+      "key": "inventory",
+      "name": "库存查询",
+      "category": "库存",
+      "method": "GET",
+      "path": "/api/v1/inventory",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 12,
+      "total": 1382,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 5,
+      "key": "stock_balances",
+      "name": "库存批次质量分类",
+      "category": "库存",
+      "method": "GET",
+      "path": "/api/v1/stock/balances",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 12,
+      "total": 1382,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 6,
+      "key": "stock_transfers",
+      "name": "调拨在途",
+      "category": "库存",
+      "method": "GET",
+      "path": "/api/v1/stock/transfers",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 11,
+      "total": 371,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 7,
+      "key": "products",
+      "name": "商品主数据",
+      "category": "商品",
+      "method": "GET",
+      "path": "/api/v1/products",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 37,
+      "total": 516,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 8,
+      "key": "suppliers",
+      "name": "供应商主数据",
+      "category": "供应商",
+      "method": "GET",
+      "path": "/api/v1/suppliers",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 12,
+      "total": 26,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 9,
+      "key": "supplier_quotes",
+      "name": "供应商报价",
+      "category": "供应商",
+      "method": "GET",
+      "path": "/api/v1/supplier-quotes",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 13,
+      "total": 852,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 10,
+      "key": "replenishment",
+      "name": "补货建议",
+      "category": "补货",
+      "method": "GET",
+      "path": "/api/v1/replenishment",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 13,
+      "total": 799,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 11,
+      "key": "sales_orders",
+      "name": "销售订单",
+      "category": "销售",
+      "method": "GET",
+      "path": "/api/v1/sales-orders",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 13,
+      "total": 1154496,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 12,
+      "key": "sales_report",
+      "name": "销售与贡献利润汇总",
+      "category": "销售",
+      "method": "GET",
+      "path": "/api/v1/sales-report",
+      "params": {},
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 44,
+      "total": null,
+      "items": null,
+      "error": null
+    },
+    {
+      "index": 13,
+      "key": "dashboard",
+      "name": "仪表盘",
+      "category": "报表",
+      "method": "GET",
+      "path": "/api/v1/dashboard",
+      "params": {},
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 20,
+      "total": null,
+      "items": null,
+      "error": null
+    },
+    {
+      "index": 14,
+      "key": "shipments",
+      "name": "货件",
+      "category": "物流",
+      "method": "GET",
+      "path": "/api/v1/shipments",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 11,
+      "total": 1150,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 15,
+      "key": "purchase_orders",
+      "name": "采购单查询",
+      "category": "采购",
+      "method": "GET",
+      "path": "/api/v1/purchase-orders",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 13,
+      "total": 1565,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 16,
+      "key": "approvals",
+      "name": "审批单查询",
+      "category": "审批",
+      "method": "GET",
+      "path": "/api/v1/approvals",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 12,
+      "total": 2166,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 17,
+      "key": "audit_logs",
+      "name": "审计日志查询",
+      "category": "审计",
+      "method": "GET",
+      "path": "/api/v1/audit-logs",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 12,
+      "total": 11241,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 18,
+      "key": "exchange_rates",
+      "name": "汇率配置",
+      "category": "财务",
+      "method": "GET",
+      "path": "/api/v1/exchange-rates",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 11,
+      "total": 1,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 19,
+      "key": "exchange_rates_history",
+      "name": "订单历史汇率",
+      "category": "财务",
+      "method": "GET",
+      "path": "/api/v1/exchange-rates/history",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 27,
+      "total": 1154496,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 20,
+      "key": "commercial_invoices",
+      "name": "商业发票",
+      "category": "财务",
+      "method": "GET",
+      "path": "/api/v1/commercial-invoices",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 12,
+      "total": 547,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 21,
+      "key": "accounts_receivable",
+      "name": "应收账款",
+      "category": "财务",
+      "method": "GET",
+      "path": "/api/v1/accounts-receivable",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 28,
+      "total": 1154496,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 22,
+      "key": "accounts_payable",
+      "name": "应付账款",
+      "category": "财务",
+      "method": "GET",
+      "path": "/api/v1/accounts-payable",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 13,
+      "total": 1565,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 23,
+      "key": "ad_traffic",
+      "name": "广告事实",
+      "category": "广告",
+      "method": "GET",
+      "path": "/api/v1/ad-traffic",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 522,
+      "total": 43920,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 24,
+      "key": "ad_report",
+      "name": "广告汇总报表",
+      "category": "广告",
+      "method": "GET",
+      "path": "/api/v1/ad-report",
+      "params": {},
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 39,
+      "total": null,
+      "items": null,
+      "error": null
+    },
+    {
+      "index": 25,
+      "key": "sales_returns",
+      "name": "退货单（RMA）",
+      "category": "客服",
+      "method": "GET",
+      "path": "/api/v1/sales-returns",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 13,
+      "total": 88652,
+      "items": 1,
+      "error": null
+    },
+    {
+      "index": 26,
+      "key": "inventory_aging",
+      "name": "库存账龄分桶",
+      "category": "库存",
+      "method": "GET",
+      "path": "/api/v1/inventory-aging",
+      "params": {
+        "limit": 1
+      },
+      "ok": true,
+      "status": 200,
+      "elapsed_ms": 13,
+      "total": 1382,
+      "items": 1,
+      "error": null
+    }
+  ]
+}

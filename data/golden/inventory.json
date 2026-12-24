@@ -1,0 +1,14 @@
+{
+  "items": [
+    {
+      "id": 9001,
+      "sku": "DRS-RD-S",
+      "warehouse_name": "示例仓-US",
+      "quantity": 320,
+      "available": 300,
+      "defective": 10,
+      "unavailable_other": 10,
+      "fba": 120
+    }
+  ]
+}
