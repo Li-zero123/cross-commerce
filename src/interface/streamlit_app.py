@@ -1,12 +1,15 @@
-"""Streamlit 工作台。
+"""Streamlit 工作台（3 Agent 首期）。
 
 启动：streamlit run src/interface/streamlit_app.py
+- 工作台首页：3 个 Agent 卡片与快捷任务入口、待审批预览、最近运行（跨 Agent 运行索引）；
 - 智能供应链 Agent：自动补货、销量预测、库存优化、审计看板（含策略版本）四个页签；
 - 选品分析 Agent：九步调研 Pipeline + 智能助手（意图识别/单工具/通用问答）+ 图表与实时阶段状态；
 - 财务对账 Agent：口径与扣费范围 / SKU 利润桥（含报表口径穿透与敏感性）/ 结算对账 / 月末回刷与历史四个页签；
-- 广告经营 / 智能售后客服：骨架页（计算在后续批次实现）；
+- 审批中心：集中处理采购单审批（approver 鉴权、驳回、resume 权威校验 + 本地打桩写回 + 到货跟踪）；
+- 全局审计：3 Agent 运行记录 + 智能供应链动作账本过滤聚合与统一 JSON 导出；
+- 规则金样自检：离线运行 20 项 ACC 金样；
 - 系统页可执行真实只读自检：health / 认证 / me / 25 个只读 GET 接口探测；
-- 写回：审批通过后写 PO（FR-027/028/029）——ERP 已实测 26 个接口全部只读，无采购写接口，按 ACC-015 使用本地打桩（erp_written=False 明示）；本地状态（账本/草稿/检查点/策略版本/财务运行记录）落盘 data/state（APP_STATE_DIR 可覆盖）。
+- 写回：审批通过后写 PO（FR-027/028/029）——ERP 已实测 26 个接口全部只读，无采购写接口，按 ACC-015 使用本地打桩（erp_written=False 明示）；本地状态（账本/草稿/检查点/策略版本/财务运行记录/运行索引）落盘 data/state（APP_STATE_DIR 可覆盖）。
 """
 from __future__ import annotations
 
@@ -41,7 +44,17 @@ from src.agents.inventory_optimization import (  # noqa: E402
     run_inventory_optimization,
 )
 from src.interface.finance_page import FINANCE_GOAL, FINANCE_NOTE, render_finance_page  # noqa: E402
+from src.interface.workbench_pages import (  # noqa: E402
+    APPROVAL_PAGE,
+    AUDIT_PAGE,
+    HOME_PAGE,
+    NAV_KEY,
+    render_approval_page,
+    render_audit_page,
+    render_home_page,
+)
 from src.agents.replenishment import CheckpointStore, ReplenishmentAgent  # noqa: E402
+from src.agents.replenishment_codec import encode_run  # noqa: E402
 from src.agents.replenishment_inputs import (  # noqa: E402
     DEMO_AS_OF,
     DEMO_BUDGET,
@@ -111,27 +124,6 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
             {"label": "结束日期", "name": "date_to", "type": "date", "default": date(2025, 12, 7)},
         ],
     },
-    "广告经营 Agent": {
-        "goal": "按一致归因窗口与粒度分析广告漏斗，形成可审批的单变量实验建议单（不自动调参）。",
-        "note": "Phase 1 仅骨架。漏斗加权聚合（先加金额再相除）、下钻诊断、库存广告联合决策卡与实验单在 Phase 3 实现。",
-        "contracts": ["ad_traffic", "ad_report", "sales_report", "dashboard"],
-        "fields": [
-            {"label": "分析维度", "name": "dimension", "type": "select", "options": ["keywords", "search-terms", "placement"]},
-            {"label": "开始日期", "name": "date_from", "type": "date", "default": date(2026, 11, 1)},
-            {"label": "结束日期", "name": "date_to", "type": "date", "default": date(2026, 11, 30)},
-            {"label": "归因窗口", "name": "window", "type": "select", "options": ["7 天（实测唯一可用口径）"]},
-        ],
-    },
-    "智能售后客服 Agent": {
-        "goal": "退货根因分析、带来源客服草稿与安全/合规升级；第一阶段人工辅助交互，审核后复制回消息中心。",
-        "note": "Phase 1 仅骨架。RMA 流程、售后四数字、退货率低样本保护、引用核验与提示注入防护在 Phase 3 实现。",
-        "contracts": ["sales_returns", "sales_orders", "audit_logs"],
-        "fields": [
-            {"label": "买家问题（从 Seller Central 复制）", "name": "buyer_message", "type": "textarea"},
-            {"label": "订单号", "name": "order_sn", "type": "text"},
-            {"label": "退货单状态", "name": "state", "type": "select", "options": ["全部", "draft", "authorized", "received", "refunded", "cancelled"]},
-        ],
-    },
 }
 
 
@@ -163,8 +155,11 @@ def get_services() -> dict[str, Any]:
         policy_registry=policy_registry,
         checkpoints=checkpoints,
         write_side_enabled=settings.write_side_enabled,
+        run_store=state_store,
     )
-    research_agent = build_default_agent(cache_ttl_seconds=settings.selection_cache_ttl_seconds)
+    research_agent = build_default_agent(
+        cache_ttl_seconds=settings.selection_cache_ttl_seconds, run_store=state_store
+    )
     research_llm = build_llm(settings)
     research_router = ProductResearchRouter(
         research_agent,
@@ -201,40 +196,6 @@ def _friendly_error(exc: Exception, settings: Any) -> tuple[str, str | None]:
     elif isinstance(exc, ERPTransportError):
         hint = "请检查网络连通性；测试环境模拟 ERP 为自签名证书，需 ERP_VERIFY_SSL=false。"
     return raw, hint
-
-
-def _render_field(field: dict[str, Any], key_prefix: str) -> None:
-    label = field["label"]
-    ftype = field.get("type", "text")
-    widget_key = f"{key_prefix}-{field.get('name', label)}"
-    help_text = field.get("help")
-    if ftype == "text":
-        st.text_input(label, key=widget_key, placeholder=field.get("placeholder", ""), help=help_text)
-    elif ftype == "textarea":
-        st.text_area(label, key=widget_key, height=140, placeholder=field.get("placeholder", ""), help=help_text)
-    elif ftype == "date":
-        st.date_input(label, key=widget_key, value=field.get("default", date.today()), help=help_text)
-    elif ftype == "number":
-        st.number_input(label, key=widget_key, value=field.get("default", 0), step=field.get("step", 1), help=help_text)
-    elif ftype == "select":
-        st.selectbox(label, options=field["options"], key=widget_key, help=help_text)
-    else:  # pragma: no cover - 配置错误直接暴露
-        raise ValueError(f"未知字段类型: {ftype}")
-
-
-def render_agent_page(name: str, spec: dict[str, Any]) -> None:
-    st.header(name)
-    st.write(spec["goal"])
-    st.info(spec["note"])
-    with st.form(key=f"form-{name}", clear_on_submit=False):
-        for field in spec["fields"]:
-            _render_field(field, key_prefix=f"{name}-field")
-        st.form_submit_button("开始分析（Phase 3 启用）", disabled=True)
-    with st.expander("依赖的 ERP 接口契约（只读）", expanded=False):
-        for key in spec["contracts"]:
-            contract = get_contract(key)
-            note = f"；{'；'.join(contract.notes)}" if contract.notes else ""
-            st.markdown(f"- `{contract.method} {contract.path}`（{contract.name}）{note}")
 
 
 def render_system_page(services: dict[str, Any]) -> None:
@@ -584,6 +545,13 @@ def _render_replenishment_result(services: dict[str, Any]) -> None:
 
     with st.expander("数据来源与口径证据", expanded=False):
         st.json(run.evidence, expanded=False)
+        st.download_button(
+            "下载本次运行 JSON（含检查点/PO/审批/证据）",
+            data=json.dumps(encode_run(run), ensure_ascii=False, indent=2, default=str).encode("utf-8"),
+            file_name=f"补货运行_{run.run_id}.json",
+            mime="application/json",
+            key="repl-download-run",
+        )
 
 
 _SUPPLY_SOURCE_OPTIONS = [
@@ -1612,8 +1580,43 @@ def _render_research_pipeline_tab(services: dict[str, Any]) -> None:
         st.dataframe(pd.DataFrame(run.evidence_table), hide_index=True, width="stretch")
     with st.expander("Markdown 调研报告", expanded=False):
         st.markdown(run.report_markdown)
-        st.download_button("下载报告 (.md)", data=run.report_markdown.encode("utf-8"),
-                           file_name=f"选品调研报告_{run.keyword}.md", mime="text/markdown")
+        d1, d2 = st.columns(2)
+        with d1:
+            st.download_button("下载报告 (.md)", data=run.report_markdown.encode("utf-8"),
+                               file_name=f"选品调研报告_{run.keyword}.md", mime="text/markdown",
+                               key="pr-download-md")
+        with d2:
+            export_payload = {
+                "run_id": run.run_id,
+                "keyword": run.keyword,
+                "marketplace": run.marketplace,
+                "status": run.status,
+                "aborted_reason": run.aborted_reason,
+                "created_at": run.created_at,
+                "skipped_stages": list(run.skipped_stages),
+                "cache_hits": list(run.cache_hits),
+                "stages": [
+                    {
+                        "stage": s.stage,
+                        "status": s.status,
+                        "degraded": bool(getattr(s, "degraded", False)),
+                        "confidence": s.confidence,
+                        "source": s.source,
+                        "cached": s.cached,
+                        "missing_reason": s.missing_reason,
+                        "data": s.data,
+                    }
+                    for s in run.stages
+                ],
+                "evidence_table": run.evidence_table,
+            }
+            st.download_button(
+                "下载结构化结果 (.json)",
+                data=json.dumps(export_payload, ensure_ascii=False, indent=2, default=str).encode("utf-8"),
+                file_name=f"选品调研结果_{run.keyword}_{run.run_id}.json",
+                mime="application/json",
+                key="pr-download-json",
+            )
 
 
 def _summarize_routed(resp: Any) -> str:
@@ -1755,13 +1758,19 @@ def main() -> None:
 
     with st.sidebar:
         st.title("跨境电商 Agent 平台")
-        st.caption("5 Agent 首期 · 智能供应链 / 选品分析 / 财务对账已上线（写侧不启用）")
-        pages = [SYSTEM_PAGE, RULES_PAGE, *AGENT_SPECS.keys()]
-        selected = st.radio("导航", options=pages, label_visibility="collapsed")
+        st.caption("3 Agent 首期 · 智能供应链 / 选品分析 / 财务对账（写侧不启用）")
+        pages = [HOME_PAGE, *AGENT_SPECS.keys(), APPROVAL_PAGE, AUDIT_PAGE, RULES_PAGE, SYSTEM_PAGE]
+        selected = st.radio("导航", options=pages, key=NAV_KEY, label_visibility="collapsed")
         st.divider()
-        st.caption("关键决策人工把关 · 写侧不启用 · 缺数据即停")
+        st.caption("关键决策人工把关 · ERP 只读 · 写侧不启用（PO 本地打桩）")
 
-    if selected == SYSTEM_PAGE:
+    if selected == HOME_PAGE:
+        render_home_page(services)
+    elif selected == APPROVAL_PAGE:
+        render_approval_page(services)
+    elif selected == AUDIT_PAGE:
+        render_audit_page(services)
+    elif selected == SYSTEM_PAGE:
         render_system_page(services)
     elif selected == RULES_PAGE:
         render_rules_page()
@@ -1769,7 +1778,7 @@ def main() -> None:
         render_replenishment_page(services)
         st.caption(
             f"当前环境：站点默认 {settings.default_site} · 目标利润率 {settings.default_target_margin_pct}% · "
-            "写侧不启用"
+            "写侧不启用（PO 本地打桩）"
         )
     elif selected == "选品分析 Agent":
         render_product_research_page(services)
@@ -1782,12 +1791,6 @@ def main() -> None:
         st.caption(
             f"当前环境：数据目录 {settings.state_dir} · 财务口径版本 fin-caliber-2026.12 · "
             "只读分析（不写 ERP / 不发起争议 / 不改账务 / 不改退款）"
-        )
-    else:
-        render_agent_page(selected, AGENT_SPECS[selected])
-        st.caption(
-            f"当前环境：站点默认 {settings.default_site} · 目标利润率 {settings.default_target_margin_pct}% · "
-            "写侧不启用"
         )
 
 

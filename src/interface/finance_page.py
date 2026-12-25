@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -99,6 +100,30 @@ def _parse_sns(text: str) -> tuple[str, ...]:
         if p not in seen:
             seen.append(p)
     return tuple(seen)
+
+
+def _finance_export_payload(services: dict[str, Any], kind: str, run_id: str) -> dict[str, Any]:
+    """导出统一取持久化运行记录（含口径版本 / 摘要 / 来源）；找不到时回退最小摘要。"""
+    try:
+        for rec in services["finance_agent"].history(kind):
+            if str(rec.get("run_id")) == str(run_id):
+                return rec
+    except Exception:  # noqa: BLE001 - 导出为辅助能力，不阻断页面
+        pass
+    return {"run_id": run_id, "kind": kind, "note": "未找到持久化记录，仅导出运行标识"}
+
+
+def _download_json_button(
+    services: dict[str, Any], *, kind: str, run_id: str, label: str, key: str
+) -> None:
+    payload = _finance_export_payload(services, kind, run_id)
+    st.download_button(
+        label,
+        data=json.dumps(payload, ensure_ascii=False, indent=2, default=str).encode("utf-8"),
+        file_name=f"finance_{kind}_{run_id}.json",
+        mime="application/json",
+        key=key,
+    )
 
 
 def _load_inputs(
@@ -367,6 +392,10 @@ def _render_profit_result(services: dict[str, Any]) -> None:
         _render_llm_controls(
             services, kind="profit", deterministic=pa.explanation, facts_summary=profit_facts_summary(pa.summary),
         )
+        _download_json_button(
+            services, kind="profit", run_id=pa.run_id,
+            label="下载本次利润桥结果 JSON（含口径版本与逐单明细快照）", key="fin-download-profit",
+        )
     with st.expander("数据来源、口径证据与接口限制", expanded=False):
         st.json(pa.evidence, expanded=False)
 
@@ -509,6 +538,10 @@ def _render_recon_result(services: dict[str, Any]) -> None:
         st.text(ra.explanation)
         _render_llm_controls(
             services, kind="recon", deterministic=ra.explanation, facts_summary=recon_facts_summary(res),
+        )
+        _download_json_button(
+            services, kind="recon", run_id=ra.run_id,
+            label="下载本次结算对账结果 JSON（含差异表与证据状态）", key="fin-download-recon",
         )
 
     with st.expander("数据来源、证据与接口限制", expanded=False):

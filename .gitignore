@@ -12,3 +12,5 @@ venv/
 docs/
 .workbuddy/
 data/state/
+
+.vscode/

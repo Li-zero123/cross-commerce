@@ -17,6 +17,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
 from src.agents.finance_inputs import FinanceInputs
+from src.agents.run_index import finance_run_record
 from src.domain.money import quantize_cent  # noqa: F401 - 供测试/上层统一金额口径
 from src.rules.finance_profit import (
     CALIBER_DEFINITIONS,
@@ -523,6 +524,11 @@ class FinanceAgent:
     def _save(self, snapshot: dict[str, Any]) -> None:
         if self._store is not None:
             self._store.save_finance_run(str(snapshot["run_id"]), snapshot)
+            if hasattr(self._store, "save_run_record"):
+                try:
+                    self._store.save_run_record(finance_run_record(snapshot))
+                except Exception:  # noqa: BLE001 - 运行索引为辅助展示，不影响财务记录保存
+                    pass
 
     def compare_runs(self, before_run_id: str, after_run_id: str) -> RefreshDelta:
         if self._store is None:

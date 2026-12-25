@@ -23,8 +23,6 @@ AGENT_PAGES = [
     "智能供应链 Agent",
     "选品分析 Agent",
     "财务对账 Agent",
-    "广告经营 Agent",
-    "智能售后客服 Agent",
 ]
 
 
@@ -58,37 +56,51 @@ def _df_has(at: AppTest, text: str) -> bool:
     return False
 
 
+def test_default_home_and_navigation_scope():
+    at = _app()
+    assert at.radio(key="nav-page").value == "工作台首页"
+    options = list(at.radio(key="nav-page").options)
+    # 3 Agent 首期：已移除广告经营 / 智能售后客服，新增工作台首页 / 审批中心 / 全局审计
+    assert [p for p in options if p.endswith("Agent")] == AGENT_PAGES
+    assert "广告经营 Agent" not in options
+    assert "智能售后客服 Agent" not in options
+    assert {"工作台首页", "审批中心", "全局审计"}.issubset(set(options))
+    assert len(options) == 8
+    assert any("工作台首页" in h.value for h in at.header)
+    # 首页 Agent 卡片与快捷入口
+    for key in ("home-goto-supply", "home-goto-research", "home-goto-finance",
+                "home-quick-supply", "home-quick-research", "home-quick-finance", "home-quick-approval"):
+        assert any(b.key == key for b in at.button), key
+
+
 def test_system_page_renders_without_exception():
     at = _app()
-    assert at.radio[0].value == "系统状态与接口探测"
+    at.radio(key="nav-page").set_value("系统状态与接口探测").run()
+    assert not at.exception
+    assert at.radio(key="nav-page").value == "系统状态与接口探测"
     assert any("未检测到 ERP_APP_ID" in w.value for w in at.warning)
-    # 系统页 + 规则金样自检页 + 5 个 Agent 入口
-    assert len(at.radio[0].options) == 7
-    assert [p for p in at.radio[0].options if p.endswith("Agent")] == AGENT_PAGES
+    assert len(at.radio(key="nav-page").options) == 8
 
 
 def test_rules_golden_page_all_pass():
     at = _app()
-    at.radio[0].set_value("规则引擎金样自检").run()
+    at.radio(key="nav-page").set_value("规则引擎金样自检").run()
     assert not at.exception
     assert any("规则引擎金样自检" in h.value for h in at.header)
     assert any("金样自检通过" in s.value for s in at.success)
     assert at.error == []
 
 
-def test_remaining_agent_skeleton_pages_render_without_exception():
+def test_removed_agent_pages_are_not_navigable():
     at = _app()
-    for page in ["广告经营 Agent", "智能售后客服 Agent"]:
-        at.radio[0].set_value(page).run()
-        assert not at.exception, f"{page} 渲染异常: {at.exception}"
-        assert any(page in h.value for h in at.header)
-        assert len(at.button) >= 1
-        assert all(b.disabled for b in at.button)
+    options = list(at.radio(key="nav-page").options)
+    assert "广告经营 Agent" not in options
+    assert "智能售后客服 Agent" not in options
 
 
 def test_finance_profit_tab_runs_demo():
     at = _app()
-    at.radio[0].set_value("财务对账 Agent").run()
+    at.radio(key="nav-page").set_value("财务对账 Agent").run()
     assert not at.exception
     assert any("财务对账 Agent" in h.value for h in at.header)
     run_buttons = [b for b in at.button if b.key == "fin-profit-run"]
@@ -109,6 +121,7 @@ def test_finance_profit_tab_runs_demo():
     assert "广告前" in pa.explanation
     # LLM 未配置 → 仍可点击，回退确定性解释
     assert any(b.key == "fin-profit-llm" for b in at.button)
+    assert any(d.key == "fin-download-profit" for d in at.get("download_button"))
     next(b for b in at.button if b.key == "fin-profit-llm").click().run()
     assert not at.exception
     assert any("离线确定性解释" in c.value for c in at.caption)
@@ -116,7 +129,7 @@ def test_finance_profit_tab_runs_demo():
 
 def test_finance_recon_tab_runs_demo_and_history_tab():
     at = _app()
-    at.radio[0].set_value("财务对账 Agent").run()
+    at.radio(key="nav-page").set_value("财务对账 Agent").run()
     recon_buttons = [b for b in at.button if b.key == "fin-recon-run"]
     assert len(recon_buttons) == 1
     recon_buttons[0].click().run()
@@ -133,6 +146,7 @@ def test_finance_recon_tab_runs_demo_and_history_tab():
     assert _df_has(at, "SO-DEMO-0001") and _df_has(at, "应收少记") and _df_has(at, "待核实")
     assert _df_has(at, "SO-DEMO-0003") and _df_has(at, "退款记录一致")
     assert _df_has(at, "SO-DEMO-0004") and _df_has(at, "缺 economics")
+    assert any(d.key == "fin-download-recon" for d in at.get("download_button"))
 
     # 利润桥也跑一次 → 历史记录 ≥2 → 同参数重跑给出回刷对比
     at.button(key="fin-profit-run").click().run()
@@ -148,7 +162,7 @@ def test_finance_recon_tab_runs_demo_and_history_tab():
 
 def test_replenishment_page_runs_demo_and_approval_flow():
     at = _app()
-    at.radio[0].set_value("智能供应链 Agent").run()
+    at.radio(key="nav-page").set_value("智能供应链 Agent").run()
     assert not at.exception
     assert any("智能供应链 Agent" in h.value for h in at.header)
     run_buttons = [b for b in at.button if b.label.startswith("运行智能供应链 Agent")]
@@ -193,7 +207,7 @@ def test_product_research_page_runs_nine_steps_offline(monkeypatch):
         lambda self, keyword, max_results=20: fs.search(keyword, max_results),
     )
     at = _app()
-    at.radio[0].set_value("选品分析 Agent").run()
+    at.radio(key="nav-page").set_value("选品分析 Agent").run()
     assert not at.exception
     assert any("选品分析 Agent" in h.value for h in at.header)
     run_buttons = [b for b in at.button if b.label == "运行九步选品调研"]
@@ -206,6 +220,7 @@ def test_product_research_page_runs_nine_steps_offline(monkeypatch):
     assert any("类目穿透" in e.label for e in at.expander)
     assert any("关键词研究" in e.label for e in at.expander)
     assert any("供应商寻源" in e.label for e in at.expander)
+    assert any(d.key == "pr-download-json" for d in at.get("download_button"))
 
 
 def test_product_research_reference_params_button_fills_price_and_cost(monkeypatch):
@@ -221,7 +236,7 @@ def test_product_research_reference_params_button_fills_price_and_cost(monkeypat
         lambda self, keyword, max_results=20: offers[:max_results],
     )
     at = _app()
-    at.radio[0].set_value("选品分析 Agent").run()
+    at.radio(key="nav-page").set_value("选品分析 Agent").run()
     assert not at.exception
     at.text_input(key="pr-keyword").set_value("huawei phones").run()
     at.button(key="pr-suggest").click().run()
@@ -237,7 +252,7 @@ def test_product_research_reference_params_button_fills_price_and_cost(monkeypat
 
 def test_supply_chain_forecast_tab_runs_demo():
     at = _app()
-    at.radio[0].set_value("智能供应链 Agent").run()
+    at.radio(key="nav-page").set_value("智能供应链 Agent").run()
     assert not at.exception
     btn = [b for b in at.button if b.key == "fc-run"]
     assert len(btn) == 1
@@ -250,7 +265,7 @@ def test_supply_chain_forecast_tab_runs_demo():
 
 def test_supply_chain_replenishment_with_forecast_baseline_checkbox():
     at = _app()
-    at.radio[0].set_value("智能供应链 Agent").run()
+    at.radio(key="nav-page").set_value("智能供应链 Agent").run()
     at.checkbox(key="repl-use-forecast").set_value(True).run()
     at.button(key="repl-run").click().run()
     assert not at.exception
@@ -260,7 +275,7 @@ def test_supply_chain_replenishment_with_forecast_baseline_checkbox():
 
 def test_supply_chain_inventory_tab_runs_golden():
     at = _app()
-    at.radio[0].set_value("智能供应链 Agent").run()
+    at.radio(key="nav-page").set_value("智能供应链 Agent").run()
     assert not at.exception
     btn = [b for b in at.button if b.key == "inv-run"]
     assert len(btn) == 1
@@ -274,7 +289,7 @@ def test_supply_chain_inventory_tab_runs_golden():
 
 def test_supply_chain_audit_tab_filters_and_policy_version_flow():
     at = _app()
-    at.radio[0].set_value("智能供应链 Agent").run()
+    at.radio(key="nav-page").set_value("智能供应链 Agent").run()
     at.button(key="repl-run").click().run()
     assert not at.exception
     # 审计看板：默认展示账本记录与聚合
@@ -325,7 +340,7 @@ def _patch_selection_sources(monkeypatch, *, trend="up"):
 def test_selection_chat_tab_routes_qna_single_tool_and_full_pipeline(monkeypatch):
     _patch_selection_sources(monkeypatch)
     at = _app()
-    at.radio[0].set_value("选品分析 Agent").run()
+    at.radio(key="nav-page").set_value("选品分析 Agent").run()
     assert not at.exception
 
     # 通用问答（未配置 LLM → 内置知识库降级）
@@ -361,7 +376,7 @@ def test_selection_chat_tab_routes_qna_single_tool_and_full_pipeline(monkeypatch
 def test_selection_pipeline_records_stage_progress_and_charts_render(monkeypatch):
     _patch_selection_sources(monkeypatch)
     at = _app()
-    at.radio[0].set_value("选品分析 Agent").run()
+    at.radio(key="nav-page").set_value("选品分析 Agent").run()
     at.button(key="pr-run").click().run()
     assert not at.exception
     run = at.session_state["pr_run"]
@@ -375,7 +390,7 @@ def test_selection_pipeline_records_stage_progress_and_charts_render(monkeypatch
 
 def test_supply_chain_po_write_stub_role_check_and_tracking_ui():
     at = _app()
-    at.radio[0].set_value("智能供应链 Agent").run()
+    at.radio(key="nav-page").set_value("智能供应链 Agent").run()
     at.button(key="repl-run").click().run()
     assert not at.exception
     run = at.session_state["repl_run"]
@@ -407,3 +422,83 @@ def test_supply_chain_po_write_stub_role_check_and_tracking_ui():
     assert run3.ledger_records[-1]["result"] == "executed_local"
     assert any(b.key == "repl-refresh-tracking" for b in at.button)
     assert any("EXECUTED_LOCAL" in m.value for m in at.metric or [])
+
+
+def test_workbench_home_and_approval_center_flow():
+    at = _app()
+    at.radio(key="nav-page").set_value("智能供应链 Agent").run()
+    at.button(key="repl-run").click().run()
+    assert not at.exception
+
+    # 工作台首页：运行索引已记录，待审批 1 单
+    at.radio(key="nav-page").set_value("工作台首页").run()
+    assert not at.exception
+    home_metrics = [(m.label, m.value) for m in at.metric]
+    assert ("运行记录", "1") in home_metrics
+    assert ("待审批", "1") in home_metrics
+    assert _df_has(at, "TEE-RD-S")
+    assert any(d.key == "home-download-runs" for d in at.get("download_button"))
+
+    # 审批中心：planner 越权被拒，approver 批准后 resume 执行
+    at.radio(key="nav-page").set_value("审批中心").run()
+    assert not at.exception
+    center_metrics = [(m.label, m.value) for m in at.metric]
+    assert ("待审批", "1") in center_metrics
+    at.selectbox(key="approval-center-role").set_value("planner").run()
+    at.button(key="approval-center-approve").click().run()
+    assert any("PermissionDenied" in e.value for e in at.error)
+    at.selectbox(key="approval-center-role").set_value("approver").run()
+    at.button(key="approval-center-approve").click().run()
+    assert not at.exception
+    assert any("已批准" in s.value for s in at.success)
+    resume_buttons = [b for b in at.button if b.key == "approval-center-resume"]
+    assert len(resume_buttons) == 1
+    resume_buttons[0].click().run()
+    assert not at.exception
+    after_metrics = [(m.label, m.value) for m in at.metric]
+    assert ("已执行（本地打桩）", "1") in after_metrics
+    assert any("PO-2026-0001" in s.value for s in at.success)
+    assert any(d.key == "approval-center-open-run" for d in at.button)
+
+    # 首页摘要随审批/执行更新
+    at.radio(key="nav-page").set_value("工作台首页").run()
+    home_after = [(m.label, m.value) for m in at.metric]
+    assert ("待审批", "0") in home_after
+    assert _df_has(at, "已执行（本地打桩）")
+
+
+def test_global_audit_records_filters_ledger_and_exports():
+    at = _app()
+    at.radio(key="nav-page").set_value("智能供应链 Agent").run()
+    at.button(key="repl-run").click().run()
+    at.radio(key="nav-page").set_value("财务对账 Agent").run()
+    at.button(key="fin-profit-run").click().run()
+    assert not at.exception
+
+    at.radio(key="nav-page").set_value("全局审计").run()
+    assert not at.exception
+    audit_metrics = [(m.label, m.value) for m in at.metric]
+    assert ("命中 / 全部记录", "2/2") in audit_metrics
+    assert _df_has(at, "TEE-RD-S")
+    assert _df_has(at, "SKU-A")
+    # 动作账本标签页：账本记录可见
+    assert _df_has(at, "purchase_order")
+    # 导出中心：四类 JSON 下载按钮
+    download_keys = {d.key for d in at.get("download_button")}
+    assert {"global-export-runs", "global-export-supply", "global-export-finance", "global-export-ledger"}.issubset(download_keys)
+
+    # 按 Agent 过滤
+    at.selectbox(key="global-agent").set_value("财务对账 Agent").run()
+    assert not at.exception
+    filtered_metrics = [(m.label, m.value) for m in at.metric]
+    assert ("命中 / 全部记录", "1/2") in filtered_metrics
+    # 按关键字过滤（无匹配）
+    at.selectbox(key="global-agent").set_value("全部").run()
+    at.text_input(key="global-kw").set_value("不存在的关键字").run()
+    assert not at.exception
+    assert any("无运行记录" in c.value for c in at.caption)
+    # 动作账本按结果过滤
+    at.selectbox(key="global-ledger-result").set_value("pending_approval").run()
+    assert not at.exception
+    ledger_metrics = [(m.label, m.value) for m in at.metric]
+    assert ("命中 / 全部记录", "1/1") in ledger_metrics

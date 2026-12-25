@@ -26,6 +26,7 @@ from uuid import uuid4
 from src.adapters.purchase_order_writer import LocalStubPurchaseOrderWriter
 from src.agents.replenishment_codec import decode_run, encode_run
 from src.agents.replenishment_inputs import ReplenishmentInputs
+from src.agents.run_index import supply_run_record
 from src.control.approvals import ApprovalMachine, ApprovalRecord, ApprovalState
 from src.control.ledger import ActionLedger
 from src.control.policy import (
@@ -323,6 +324,7 @@ class ReplenishmentAgent:
         checkpoints: CheckpointStore | None = None,
         write_side_enabled: bool = False,
         purchase_writer: Any | None = None,
+        run_store: Any | None = None,
     ) -> None:
         self.ledger = ledger if ledger is not None else ActionLedger()
         self.approvals = approvals if approvals is not None else ApprovalMachine()
@@ -331,6 +333,7 @@ class ReplenishmentAgent:
         self.checkpoints = checkpoints or CheckpointStore()
         self.write_side_enabled = write_side_enabled
         self.purchase_writer = purchase_writer if purchase_writer is not None else LocalStubPurchaseOrderWriter()
+        self.run_store = run_store
         self._po_lock = threading.RLock()
         self._approval_by_draft: dict[str, ApprovalRecord] = {}
         # 重启恢复：按检查点重建「草稿 → 审批单」索引，保证同幂等键重跑复用同一审批单
@@ -342,6 +345,15 @@ class ReplenishmentAgent:
     # ------------------------------------------------------------ 内部工具
     def _sync_ledger(self, run: ReplenishmentRun) -> None:
         run.ledger_records = tuple(r.to_dict() for r in self.ledger.all_records())
+
+    def _record_run_index(self, run: ReplenishmentRun) -> None:
+        """写入跨 Agent 运行索引（辅助展示；失败不影响主流程与检查点）。"""
+        if self.run_store is None or not hasattr(self.run_store, "save_run_record"):
+            return
+        try:
+            self.run_store.save_run_record(supply_run_record(run))
+        except Exception:  # noqa: BLE001 - 索引为辅助能力，不阻断补货主流程
+            pass
 
     def _draft_by_key(self, idempotency_key: str | None) -> DraftReceipt | None:
         if not idempotency_key or self.drafts is None:
@@ -443,6 +455,7 @@ class ReplenishmentAgent:
         run.checkpoint_state = state
         run.explanation = explain_run(run)
         self.checkpoints.save(run, state)
+        self._record_run_index(run)
         return run
 
     def _finish_append(
@@ -770,6 +783,7 @@ class ReplenishmentAgent:
             run.steps = (*run.steps, PipelineStep(step_name, "OK" if state != "REJECTED" else "STOPPED", detail))
         run.explanation = explain_run(run)
         self.checkpoints.save(run, state)
+        self._record_run_index(run)
         return run
 
     def approve(self, run_id: str, *, approver: str, role: str = "approver") -> ReplenishmentRun:
@@ -1097,4 +1111,5 @@ class ReplenishmentAgent:
         )
         run.explanation = explain_run(run)
         self.checkpoints.save(run, run.status or run.checkpoint_state)
+        self._record_run_index(run)
         return run

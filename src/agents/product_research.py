@@ -19,6 +19,7 @@ from decimal import Decimal
 from typing import Any, Callable, Mapping, Protocol, Sequence
 from uuid import uuid4
 
+from src.agents.run_index import research_run_record
 from src.repositories.snapshot import TTLCache
 from src.rules.product_research import (
     STAGES,
@@ -217,6 +218,7 @@ class ProductResearchAgent:
         supplier_source: Supplier1688Port | None = None,
         cache: TTLCache | None = None,
         cache_ttl_seconds: int = 21600,
+        run_store: Any | None = None,
     ) -> None:
         self.amazon = amazon_source
         self.trends = trends_source
@@ -224,6 +226,16 @@ class ProductResearchAgent:
         self.autocomplete = autocomplete_source
         self.supplier = supplier_source
         self.cache = cache if cache is not None else TTLCache(ttl_seconds=cache_ttl_seconds)
+        self.run_store = run_store
+
+    def _record_run_index(self, run: ResearchRun) -> None:
+        """写入跨 Agent 运行索引（辅助展示；失败不影响调研结果与报告）。"""
+        if self.run_store is None or not hasattr(self.run_store, "save_run_record"):
+            return
+        try:
+            self.run_store.save_run_record(research_run_record(run))
+        except Exception:  # noqa: BLE001
+            pass
 
     def _cached(self, key: tuple[Any, ...], fn, *, refresh: bool) -> tuple[Any, bool]:
         if not refresh:
@@ -610,8 +622,8 @@ class ProductResearchAgent:
             empty_data=_EMPTY_SUPPLIER, source="1688 频道页",
         )
 
-    @staticmethod
     def _finalize(
+        self,
         request: ResearchRequest, status: str, reason: str | None,
         stages: Sequence[StageResult], skipped: Sequence[str], cache_hits: Sequence[str],
     ) -> ResearchRun:
@@ -624,7 +636,7 @@ class ProductResearchAgent:
             )
         except Exception as exc:  # noqa: BLE001 - FR-013 报告生成失败降级为 JSON 汇总
             report = _fallback_report_markdown(request, stages, reason, exc)
-        return ResearchRun(
+        run = ResearchRun(
             run_id=f"RCH-{uuid4().hex[:12].upper()}",
             keyword=request.keyword,
             marketplace=request.marketplace,
@@ -636,9 +648,13 @@ class ProductResearchAgent:
             cache_hits=tuple(cache_hits),
             created_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         )
+        self._record_run_index(run)
+        return run
 
 
-def build_default_agent(*, cache_ttl_seconds: int = 21600) -> ProductResearchAgent:
+def build_default_agent(
+    *, cache_ttl_seconds: int = 21600, run_store: Any | None = None
+) -> ProductResearchAgent:
     from src.adapters.amazon_autocomplete import AmazonAutocompleteCrawler
     from src.adapters.amazon_crawler import AmazonSearchCrawler
     from src.adapters.amazon_product import AmazonProductCrawler
@@ -652,6 +668,7 @@ def build_default_agent(*, cache_ttl_seconds: int = 21600) -> ProductResearchAge
         autocomplete_source=AmazonAutocompleteCrawler(),
         supplier_source=Alibaba1688Crawler(),
         cache=TTLCache(ttl_seconds=cache_ttl_seconds),
+        run_store=run_store,
     )
 
 

@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Pytest (offline)
+        run: python -m pytest
+      - name: Golden self-check
+        run: |
+          python - <<'PY'
+          from src.rules.golden import run_golden_selfcheck
+          results = run_golden_selfcheck()
+          failed = [r.code for r in results if not r.passed]
+          print(f"golden {sum(1 for r in results if r.passed)}/{len(results)}")
+          raise SystemExit(1 if failed else 0)
+          PY
