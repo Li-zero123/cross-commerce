@@ -1,9 +1,12 @@
-"""领域模型：分页信封、一致性快照与草稿回执。"""
+"""领域模型：分页信封、一致性快照、草稿回执与采购订单。"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from typing import Any, Mapping
+
+PURCHASE_ORDER_STATUSES = ("pending_approval", "confirmed", "rejected", "failed")
 
 
 @dataclass(frozen=True)
@@ -43,7 +46,7 @@ class Snapshot:
 
 @dataclass(frozen=True)
 class DraftReceipt:
-    """本地草稿回执（写侧不启用，永不调用 ERP 写接口）。"""
+    """本地草稿回执（草稿只落本地状态目录；不调用 ERP 写接口）。"""
 
     receipt_id: str
     kind: str
@@ -52,3 +55,33 @@ class DraftReceipt:
     payload_hash: str
     payload: Mapping[str, Any]
     created_at: str
+
+
+@dataclass
+class PurchaseOrder:
+    """采购订单（FR-027 / FR-029）：创建即带状态与审批引用；审批通过写回成功后分配 PO 号。
+
+    status 取值严格对齐规格 FR-029：pending_approval / confirmed / rejected / failed。
+    写回模式默认 local_stub（ERP 未提供采购写接口，按 ACC-015「ERP 写入（打桩）」生成本地回执）。
+    """
+
+    idempotency_key: str
+    sku: str
+    supplier_code: str
+    supplier_name: str
+    quantity: int
+    unit_price: Decimal
+    cargo_value: Decimal
+    status: str = "pending_approval"
+    po_no: str | None = None
+    approval_ref: str | None = None
+    currency: str = "CNY"
+    as_of: date | None = None
+    target_arrival_date: date | None = None
+    write_mode: str = "local_stub"
+    write_receipt: dict[str, Any] | None = None
+    created_at: str = ""
+
+    def __post_init__(self) -> None:
+        if self.status not in PURCHASE_ORDER_STATUSES:
+            raise ValueError(f"非法采购单状态: {self.status!r}（允许：{PURCHASE_ORDER_STATUSES}）")

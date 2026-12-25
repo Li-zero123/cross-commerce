@@ -105,12 +105,50 @@ class MemoryRuleRepository(_GoldenRepository):
 
 
 class MemoryDraftRepository:
-    """本地草稿/审批单仓储：内存态，进程重启即清空；绝不调用 ERP 写接口。"""
+    """本地草稿仓储：内存态 + 可选 JSON 持久化（传入 store 时落盘，重启后重建幂等索引）；
+    绝不调用 ERP 写接口。"""
 
-    def __init__(self) -> None:
+    def __init__(self, store: Any | None = None) -> None:
         self._lock = threading.RLock()
+        self._store = store
         self._receipts: dict[str, DraftReceipt] = {}
         self._idempotency: dict[tuple[str, str], str] = {}
+        if store is not None:
+            for raw in store.load_drafts():
+                receipt = self._receipt_from_dict(raw)
+                if receipt is None:
+                    continue
+                self._receipts[receipt.receipt_id] = receipt
+                if receipt.idempotency_key:
+                    self._idempotency[(receipt.kind, receipt.idempotency_key)] = receipt.receipt_id
+
+    @staticmethod
+    def _receipt_from_dict(raw: Mapping[str, Any]) -> DraftReceipt | None:
+        receipt_id = str(raw.get("receipt_id") or "")
+        if not receipt_id:
+            return None
+        payload = raw.get("payload")
+        return DraftReceipt(
+            receipt_id=receipt_id,
+            kind=str(raw.get("kind") or ""),
+            status=str(raw.get("status") or "DRAFT"),
+            idempotency_key=raw.get("idempotency_key"),
+            payload_hash=str(raw.get("payload_hash") or ""),
+            payload=dict(payload) if isinstance(payload, Mapping) else {},
+            created_at=str(raw.get("created_at") or ""),
+        )
+
+    @staticmethod
+    def _receipt_to_dict(receipt: DraftReceipt) -> dict[str, Any]:
+        return {
+            "receipt_id": receipt.receipt_id,
+            "kind": receipt.kind,
+            "status": receipt.status,
+            "idempotency_key": receipt.idempotency_key,
+            "payload_hash": receipt.payload_hash,
+            "payload": dict(receipt.payload),
+            "created_at": receipt.created_at,
+        }
 
     def save(
         self,
@@ -143,6 +181,8 @@ class MemoryDraftRepository:
             self._receipts[receipt.receipt_id] = receipt
             if idempotency_key:
                 self._idempotency[(kind, idempotency_key)] = receipt.receipt_id
+            if self._store is not None:
+                self._store.save_draft(receipt.receipt_id, self._receipt_to_dict(receipt))
             return receipt
 
     def get(self, receipt_id: str) -> DraftReceipt | None:

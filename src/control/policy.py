@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
-from typing import Mapping
+from typing import Any, Mapping
 
 from src.domain.money import to_decimal
 
@@ -124,19 +124,122 @@ DEFAULT_POLICY_VERSION = PolicyVersion(version="v1")
 
 
 class PolicyRegistry:
-    """策略版本注册表：登记 / 回滚 / 跨版本复算（FR-039）。"""
+    """策略版本注册表：登记 / 回滚 / 跨版本复算（FR-039）。
 
-    def __init__(self, initial: PolicyVersion | None = None) -> None:
+    可选持久化：传入 store（需实现 load_policy_state/save_policy_state）时，
+    登记的版本与激活版本跨进程重启恢复；传入 ledger 时，登记与激活/回滚追加审计记录。
+    """
+
+    def __init__(
+        self,
+        initial: PolicyVersion | None = None,
+        *,
+        store: Any | None = None,
+        ledger: Any | None = None,
+    ) -> None:
         self._versions: dict[str, PolicyVersion] = {}
         self._active_version: str | None = None
-        self.register(initial or DEFAULT_POLICY_VERSION, activate=True)
+        self._store = store
+        self._ledger = ledger
+        if not self._load():
+            self.register(initial or DEFAULT_POLICY_VERSION, activate=True, audit=False)
 
-    def register(self, policy: PolicyVersion, *, activate: bool = False) -> None:
+    # ------------------------------------------------------------ 持久化
+    def _load(self) -> bool:
+        if self._store is None:
+            return False
+        loader = getattr(self._store, "load_policy_state", None)
+        if loader is None:
+            return False
+        try:
+            raw = loader()
+        except Exception:  # noqa: BLE001 - 持久化损坏时回退默认版本，不阻断启动
+            return False
+        if not isinstance(raw, Mapping):
+            return False
+        versions = raw.get("versions")
+        if not isinstance(versions, list):
+            return False
+        for item in versions:
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                policy = PolicyVersion(
+                    version=str(item.get("version") or ""),
+                    auto_below=item.get("auto_below", "10000"),
+                    multi_above=item.get("multi_above", "500000"),
+                    approvers_approval=tuple(str(a) for a in item.get("approvers_approval") or ()),
+                    approvers_multi=tuple(str(a) for a in item.get("approvers_multi") or ()),
+                )
+            except (ValueError, TypeError):
+                continue  # 跳过损坏版本
+            self._versions[policy.version] = policy
+            if policy.version == raw.get("active_version"):
+                self._active_version = policy.version
+        if not self._versions:
+            return False
+        if self._active_version is None or self._active_version not in self._versions:
+            self._active_version = next(iter(self._versions))
+        return True
+
+    def _persist(self) -> None:
+        if self._store is None:
+            return
+        saver = getattr(self._store, "save_policy_state", None)
+        if saver is None:
+            return
+        saver(
+            {
+                "active_version": self._active_version,
+                "versions": [
+                    {
+                        "version": policy.version,
+                        "auto_below": str(policy.auto_below),
+                        "multi_above": str(policy.multi_above),
+                        "approvers_approval": list(policy.approvers_approval),
+                        "approvers_multi": list(policy.approvers_multi),
+                    }
+                    for policy in self._versions.values()
+                ],
+            }
+        )
+
+    def _audit(self, result: str, version: str, detail: Mapping[str, Any]) -> None:
+        if self._ledger is None:
+            return
+        try:
+            self._ledger.append(
+                action_type="policy_version",
+                target=version,
+                risk_level="low",
+                result=result,
+                policy_version=version,
+                actor="system",
+                detail=dict(detail),
+            )
+        except Exception:  # noqa: BLE001 - 审计写入失败不得阻断策略变更
+            pass
+
+    # ------------------------------------------------------------ 版本操作
+    def register(self, policy: PolicyVersion, *, activate: bool = False, audit: bool = True) -> None:
         if policy.version in self._versions:
             raise ValueError(f"策略版本已存在: {policy.version}")
         self._versions[policy.version] = policy
         if activate or self._active_version is None:
             self._active_version = policy.version
+        self._persist()
+        if audit:
+            self._audit(
+                "policy_registered",
+                policy.version,
+                {
+                    "active_version": self._active_version,
+                    "auto_below": str(policy.auto_below),
+                    "multi_above": str(policy.multi_above),
+                    "approvers_approval": list(policy.approvers_approval),
+                    "approvers_multi": list(policy.approvers_multi),
+                },
+            )
 
     def get(self, version: str) -> PolicyVersion:
         try:
@@ -154,7 +257,10 @@ class PolicyRegistry:
 
     def activate(self, version: str) -> PolicyVersion:
         policy = self.get(version)
+        previous = self._active_version
         self._active_version = version
+        self._persist()
+        self._audit("policy_activated", version, {"previous": previous, "active_version": version})
         return policy
 
     def rollback(self, version: str) -> PolicyVersion:

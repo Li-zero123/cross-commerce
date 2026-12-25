@@ -1,0 +1,57 @@
+[
+  {
+    "id": 9201,
+    "batch_no": "B-DRS-001",
+    "warehouse_name": "示例仓-US",
+    "sku": "DRS-RD-S",
+    "quantity": 180,
+    "available": 175,
+    "age_days": 12,
+    "bucket": "0–30",
+    "reason": null
+  },
+  {
+    "id": 9202,
+    "batch_no": "B-DRS-002",
+    "warehouse_name": "示例仓-US",
+    "sku": "DRS-RD-S",
+    "quantity": 70,
+    "available": 60,
+    "age_days": 120,
+    "bucket": "91–180",
+    "reason": null
+  },
+  {
+    "id": 9203,
+    "batch_no": "B-DRS-003",
+    "warehouse_name": "示例仓-US",
+    "sku": "DRS-RD-S",
+    "quantity": 20,
+    "available": 15,
+    "age_days": 240,
+    "bucket": "181–365",
+    "reason": null
+  },
+  {
+    "id": 9204,
+    "batch_no": "B-DRS-004",
+    "warehouse_name": "示例仓-US",
+    "sku": "DRS-RD-S",
+    "quantity": 30,
+    "available": 30,
+    "age_days": null,
+    "bucket": "待核对",
+    "reason": "缺少库存流水"
+  },
+  {
+    "id": 9205,
+    "batch_no": "B-DRS-005",
+    "warehouse_name": "示例仓-US",
+    "sku": "DRS-RD-S",
+    "quantity": 20,
+    "available": 20,
+    "age_days": null,
+    "bucket": "待核对",
+    "reason": "期初来源未核对"
+  }
+]

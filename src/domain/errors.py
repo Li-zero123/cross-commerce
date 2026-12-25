@@ -62,3 +62,12 @@ class PermissionDeniedError(DomainError):
 
 class InvalidTransitionError(DomainError):
     """审批状态机非法迁移或未授权执行。"""
+
+
+class LLMError(DomainError):
+    """LLM 调用失败（未配置/网络/非 200/响应无法解析）；上层按显式降级处理。"""
+
+    def __init__(self, message: str, *, status: int | None = None):
+        super().__init__(message)
+        self.message = message
+        self.status = status

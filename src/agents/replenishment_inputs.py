@@ -1,4 +1,4 @@
-"""自动补货 Agent 输入构造：演示金样 / 真实 ERP / 离线金样 JSON。
+"""智能供应链 Agent · 自动补货输入构造：演示金样 / 真实 ERP / 离线金样 JSON。
 
 指标口径统一对齐 `docs/02_replenishment_decision_parameters.md`：
 - 决策计算链：daily_avg、target_arrival_date、target_qty、effective_in_transit、
@@ -14,13 +14,14 @@ from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
 from src.domain.money import to_decimal
+from src.rules.activities import ActivityWindow, load_activity_calendar, window_for
+from src.rules.inventory_optimization import is_fba_scope
 from src.rules.replenishment import InTransitShipment, SalesWindow
 from src.rules.suppliers import SupplierOffer
 
 DEMO_SKU = "TEE-RD-S"
 DEMO_AS_OF = date(2026, 3, 31)
 DEMO_BUDGET = Decimal("10000")
-FBA_KEYWORDS = ("fba", "亚马逊", "amazon")
 
 
 def _coerce_date(value: Any) -> date:
@@ -29,11 +30,6 @@ def _coerce_date(value: Any) -> date:
     if isinstance(value, date):
         return value
     return date.fromisoformat(str(value).strip()[:10])
-
-
-def _is_fba_scope(warehouse_name: Any) -> bool:
-    name = str(warehouse_name or "").lower()
-    return any(k in name for k in FBA_KEYWORDS)
 
 
 def _nullable_decimal(value: Any) -> Decimal | None:
@@ -69,7 +65,7 @@ class InventoryFacts:
             sellable = available if available is not None else qty
             if sellable is None:
                 continue
-            scope = "fba" if _is_fba_scope(row.get("warehouse_name")) else "local"
+            scope = "fba" if is_fba_scope(row.get("warehouse_name")) else "local"
             usable[scope] = usable.get(scope, Decimal("0")) + sellable
             if qty is None or available is None:
                 reserved_known = False
@@ -111,6 +107,10 @@ class ReplenishmentInputs:
     offers: tuple[SupplierOffer, ...] = ()
     source: str = "erp"  # "demo" | "erp" | "golden"
     evidence: dict[str, Any] = field(default_factory=dict)
+    use_forecast: bool = False  # True 时目标库存改用销量预测基线日均
+    daily_units: tuple[tuple[str, int], ...] = ()  # 逐日净销量序列（仅用于疑似异常标注）
+    activity_windows: tuple[ActivityWindow, ...] = ()  # 已登记活动窗口（剔除活动峰值，FR-019）
+    supplier_master_codes: tuple[str, ...] = ()  # 供应商主数据编码（写回权威校验，FR-028）
 
 
 # ------------------------------------------------------------------ 演示金样
@@ -128,6 +128,7 @@ def build_demo_inputs(
     as_of: date | str = DEMO_AS_OF,
     budget_limit: Any = DEMO_BUDGET,
     offers: Sequence[SupplierOffer] | None = None,
+    use_forecast: bool = False,
 ) -> ReplenishmentInputs:
     """严格复现参数说明 §三的勾稽示例：4 × (20+14)=136，净缺口 51，建议 72，货值 2808。"""
     day = _coerce_date(as_of)
@@ -141,6 +142,7 @@ def build_demo_inputs(
         reserved=Decimal("90"),
         unavailable=Decimal("114"),
     )
+    resolved_offers = tuple(offers) if offers is not None else _DEMO_OFFERS
     return ReplenishmentInputs(
         sku=sku,
         as_of=day,
@@ -153,13 +155,20 @@ def build_demo_inputs(
         carton_qty=24,
         unit_cost=Decimal("39"),
         budget_limit=to_decimal(budget_limit),
-        offers=tuple(offers) if offers is not None else _DEMO_OFFERS,
+        offers=resolved_offers,
         source="demo",
+        use_forecast=use_forecast,
+        supplier_master_codes=tuple(o.supplier_code for o in resolved_offers),
         evidence={
             "source_doc": "docs/02_replenishment_decision_parameters.md §三",
             "daily_avg_basis": "30 天净销量 120 ÷ 30 = 4 件/天",
             "inventory_facts_basis": "现存 15、FBA 可售 70、预留 90、不可用 114",
             "offers_basis": "演示报价（SUP-C 不合规剔除；合规过滤后 SUP-B 推荐）",
+            "activity_calendar": "演示金样为固定口径（§三），不做活动峰值剔除",
+            "activity_excluded_orders": 0,
+            "activity_excluded_units": 0,
+            "supplier_master_source": "demo_offers",
+            "supplier_master_codes": [o.supplier_code for o in resolved_offers],
         },
     )
 
@@ -172,6 +181,8 @@ def build_golden_inputs(
     as_of: date | str,
     budget_limit: Any = DEMO_BUDGET,
     safety_days: int | None = None,
+    use_forecast: bool = False,
+    activities_file: Any = None,
 ) -> ReplenishmentInputs:
     """从 data/golden/*.json 只读加载；用于离线开发与回归。"""
     day = _coerce_date(as_of)
@@ -182,7 +193,16 @@ def build_golden_inputs(
     quotes = [q for q in store.load("supplier_quotes") if q.get("sku") == sku]
     suppliers = {s.get("supplier_code"): s for s in store.load("suppliers")}
     replenish = [r for r in store.load("replenishment") if r.get("sku") == sku]
-    orders = _sales_windows_from_orders(store.load("sales_orders"), sku, day, (7, 30))
+    raw_orders = store.load("sales_orders")
+    calendar = load_activity_calendar(activities_file, sku=sku)
+    excluded: dict[str, Any] = {"order_sns": set(), "units": 0}
+    orders = _sales_windows_from_orders(
+        raw_orders, sku, day, (7, 30), activity_windows=calendar.windows, excluded=excluded
+    )
+    daily_units = _daily_units_from_orders(
+        raw_orders, sku, day, 30, activity_windows=calendar.windows, excluded=excluded
+    )
+    supplier_codes = tuple(str(code) for code in suppliers if code)
 
     offers = tuple(
         SupplierOffer(
@@ -219,7 +239,22 @@ def build_golden_inputs(
         budget_limit=to_decimal(budget_limit),
         offers=offers,
         source="golden",
-        evidence={"source": f"data/golden/ ({sku})", "sales_windows": f"{len(orders)} 个"},
+        use_forecast=use_forecast,
+        daily_units=daily_units,
+        activity_windows=calendar.windows,
+        supplier_master_codes=supplier_codes,
+        evidence={
+            "source": f"data/golden/ ({sku})",
+            "sales_windows": f"{len(orders)} 个",
+            "daily_units_days": len(daily_units),
+            "activity_calendar_status": calendar.status,
+            "activity_calendar_note": calendar.note,
+            "activity_windows": [w.text for w in calendar.windows],
+            "activity_excluded_orders": len(excluded["order_sns"]),
+            "activity_excluded_units": excluded["units"],
+            "supplier_master_source": "golden_suppliers",
+            "supplier_master_codes": list(supplier_codes),
+        },
     )
 
 
@@ -240,10 +275,45 @@ def _is_cancelled(order: Mapping[str, Any]) -> bool:
     return False
 
 
+def _order_sku_units(order: Mapping[str, Any], sku: str) -> int:
+    items = order.get("item_list") or []
+    if not isinstance(items, list):
+        return 0
+    units = 0
+    for item in items:
+        if isinstance(item, dict) and item.get("sku") == sku:
+            qty = _as_int(item.get("quantity"))
+            if qty is not None and qty > 0:
+                units += qty
+    return units
+
+
+def _exclude_for_activity(
+    order: Mapping[str, Any], order_day: date, sku: str,
+    activity_windows: Sequence[ActivityWindow], excluded: dict[str, Any] | None,
+) -> bool:
+    """活动窗口内的订单计入剔除统计（按订单号去重，不重复计）；无窗口不剔除。"""
+    if not activity_windows or window_for(order_day, sku, activity_windows) is None:
+        return False
+    if excluded is not None:
+        order_key = str(order.get("order_sn") or order.get("id") or f"{order_day.isoformat()}-{id(order)}")
+        seen = excluded.setdefault("order_sns", set())
+        if order_key not in seen:
+            seen.add(order_key)
+            excluded["units"] = int(excluded.get("units") or 0) + _order_sku_units(order, sku)
+    return True
+
+
 def _sales_windows_from_orders(
-    orders: Sequence[Mapping[str, Any]], sku: str, as_of: date, windows: Sequence[int]
+    orders: Sequence[Mapping[str, Any]],
+    sku: str,
+    as_of: date,
+    windows: Sequence[int],
+    *,
+    activity_windows: Sequence[ActivityWindow] = (),
+    excluded: dict[str, Any] | None = None,
 ) -> tuple[SalesWindow, ...]:
-    """按 SKU + 订单时间窗口统计净销量，剔除取消订单；数据缺失返回 None。"""
+    """按 SKU + 订单时间窗口统计净销量，剔除取消订单与活动窗口内订单（FR-019）；数据缺失返回 None。"""
     result: list[SalesWindow] = []
     for days in windows:
         start = as_of - timedelta(days=days - 1)
@@ -261,6 +331,8 @@ def _sales_windows_from_orders(
                 continue
             if _is_cancelled(order):
                 continue
+            if _exclude_for_activity(order, order_day, sku, activity_windows, excluded):
+                continue
             items = order.get("item_list") or []
             if not isinstance(items, list):
                 continue
@@ -273,6 +345,44 @@ def _sales_windows_from_orders(
                     total += qty
         result.append(SalesWindow(days, total if found_any else None))
     return tuple(result)
+
+
+def _daily_units_from_orders(
+    orders: Sequence[Mapping[str, Any]],
+    sku: str,
+    as_of: date,
+    days: int,
+    *,
+    activity_windows: Sequence[ActivityWindow] = (),
+    excluded: dict[str, Any] | None = None,
+) -> tuple[tuple[str, int], ...]:
+    """按 SKU 汇总逐日净销量（含 0 销量日，剔除取消与活动窗口内订单）；无订单日为 0，不是缺失。"""
+    if days <= 0:
+        return ()
+    start = as_of - timedelta(days=days - 1)
+    totals: dict[date, int] = {start + timedelta(days=i): 0 for i in range(days)}
+    for order in orders:
+        ts = order.get("order_time") or order.get("created_at")
+        if not ts:
+            continue
+        try:
+            order_day = _coerce_date(ts)
+        except ValueError:
+            continue
+        if order_day not in totals or _is_cancelled(order):
+            continue
+        if _exclude_for_activity(order, order_day, sku, activity_windows, excluded):
+            continue
+        items = order.get("item_list") or []
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict) or item.get("sku") != sku:
+                continue
+            qty = _as_int(item.get("quantity"))
+            if qty is not None and qty > 0:
+                totals[order_day] += qty
+    return tuple((day.isoformat(), totals[day]) for day in sorted(totals))
 
 
 # ------------------------------------------------------------------ 真实 ERP
@@ -323,6 +433,8 @@ def build_erp_inputs(
     sales_max_pages: int = 100,
     quotes_max_pages: int = 20,
     include_shipments: bool = False,
+    use_forecast: bool = False,
+    activities_file: Any = None,
 ) -> ReplenishmentInputs:
     """从真实 ERP 按条件下推读取：products / replenishment / inventory / sales-orders / supplier-quotes / suppliers / shipments。
 
@@ -345,7 +457,14 @@ def build_erp_inputs(
             max_pages=sales_max_pages,
         )
     )
-    windows = _sales_windows_from_orders(orders, sku, day, (7, sales_days))
+    calendar = load_activity_calendar(activities_file, sku=sku)
+    excluded: dict[str, Any] = {"order_sns": set(), "units": 0}
+    windows = _sales_windows_from_orders(
+        orders, sku, day, (7, sales_days), activity_windows=calendar.windows, excluded=excluded
+    )
+    daily_units = _daily_units_from_orders(
+        orders, sku, day, sales_days, activity_windows=calendar.windows, excluded=excluded
+    )
 
     inventory_rows = list(erp.iter_items("inventory", {"sku": sku}, max_pages=20))
     facts = InventoryFacts.from_records(inventory_rows)
@@ -375,6 +494,7 @@ def build_erp_inputs(
     quotes = _latest_enabled_quotes(erp, sku, day, max_pages=quotes_max_pages)
     supplier_rows = list(erp.iter_items("suppliers", max_pages=20))
     suppliers = {str(r.get("supplier_code")): r for r in supplier_rows}
+    supplier_codes = tuple(str(r.get("supplier_code")) for r in supplier_rows if r.get("supplier_code"))
     offers: list[SupplierOffer] = []
     for q in quotes:
         code = str(q.get("supplier_code") or "")
@@ -411,6 +531,10 @@ def build_erp_inputs(
         budget_limit=to_decimal(budget_limit),
         offers=tuple(offers),
         source="erp",
+        use_forecast=use_forecast,
+        daily_units=daily_units,
+        activity_windows=calendar.windows,
+        supplier_master_codes=supplier_codes,
         evidence={
             "source": "真实 ERP（只读 GET）",
             "products_rows": len(product_rows),
@@ -423,5 +547,13 @@ def build_erp_inputs(
             "shipments_matched_with_eta": len(matched_shipments),
             "shipments_policy": "已扫描并仅计入可确认 SKU/ETA/数量" if include_shipments else "保守不抵扣：/shipments 无 SKU 过滤参数且无 SKU 粒度数量字段",
             "safety_days_source": "参数覆盖" if safety_days_override is not None else "/replenishment.safety_days",
+            "activity_calendar_status": calendar.status,
+            "activity_calendar_note": calendar.note,
+            "activity_calendar_path": calendar.path,
+            "activity_windows": [w.text for w in calendar.windows],
+            "activity_excluded_orders": len(excluded["order_sns"]),
+            "activity_excluded_units": excluded["units"],
+            "supplier_master_source": "erp_suppliers",
+            "supplier_master_codes": list(supplier_codes),
         },
     )

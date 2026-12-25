@@ -1,6 +1,10 @@
 """RBAC 权限控制（FR-036）。
 
-planner：run + resume（并可读）；buyer：run（并可读）；viewer：只读。
+- planner：run + resume + read；
+- buyer：run + read；
+- viewer：只读；
+- approver：read + approve + reject（审批角色与执行角色分离：只有审批角色可批准/驳回，且审批人必须仍在审批链内）。
+
 越权抛 PermissionDeniedError。
 """
 from __future__ import annotations
@@ -14,18 +18,22 @@ class Role(str, Enum):
     PLANNER = "planner"
     BUYER = "buyer"
     VIEWER = "viewer"
+    APPROVER = "approver"
 
 
 class Operation(str, Enum):
     RUN = "run"
     RESUME = "resume"
     READ = "read"
+    APPROVE = "approve"
+    REJECT = "reject"
 
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Operation]] = {
     Role.PLANNER: frozenset({Operation.RUN, Operation.RESUME, Operation.READ}),
     Role.BUYER: frozenset({Operation.RUN, Operation.READ}),
     Role.VIEWER: frozenset({Operation.READ}),
+    Role.APPROVER: frozenset({Operation.READ, Operation.APPROVE, Operation.REJECT}),
 }
 
 
@@ -35,7 +43,9 @@ def _coerce(role: Role | str) -> Role:
     try:
         return Role(str(role))
     except ValueError as exc:
-        raise PermissionDeniedError(f"未知角色: {role!r}（允许：planner / buyer / viewer）") from exc
+        raise PermissionDeniedError(
+            f"未知角色: {role!r}（允许：planner / buyer / viewer / approver）"
+        ) from exc
 
 
 def _coerce_op(operation: Operation | str) -> Operation:

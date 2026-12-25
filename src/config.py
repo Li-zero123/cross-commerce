@@ -8,6 +8,8 @@ from typing import Mapping
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 GOLDEN_DIR = PROJECT_ROOT / "data" / "golden"
+STATE_DIR = PROJECT_ROOT / "data" / "state"
+ACTIVITIES_FILE = PROJECT_ROOT / "data" / "activities" / "promotions.json"
 
 
 def _load_dotenv(path: Path) -> None:
@@ -40,18 +42,43 @@ class Settings:
     erp_cache_ttl_seconds: int = 300
     selection_cache_ttl_seconds: int = 21600
     default_site: str = "US"
+    default_currency: str = "USD"
     default_target_margin_pct: str = "25"
+    llm_provider: str = ""  # "" = 自动（anthropic 关键字 → anthropic，否则 openai 兼容）
     llm_api_key: str = field(default="", repr=False)
+    anthropic_api_key: str = field(default="", repr=False)
     llm_base_url: str = ""
     llm_model: str = ""
+    llm_timeout_seconds: float = 30.0
+    crawler_timeout_seconds: float = 30.0
+    crawler_max_retries: int = 3
+    crawler_delay_seconds: float = 1.0
     write_side_enabled: bool = False
     erp_budget_cny: str = "10000"
     erp_demo_as_of: str = "2026-03-31"
     erp_demo_sku: str = "TEE-RD-S"
     golden_dir: Path = GOLDEN_DIR
+    state_dir: Path = STATE_DIR
+    activities_file: Path = ACTIVITIES_FILE
 
     def erp_credentials_ready(self) -> bool:
         return bool(self.erp_app_id and self.erp_app_secret)
+
+    @property
+    def resolved_llm_provider(self) -> str:
+        """解析 LLM 提供方：显式配置优先；否则按 base_url/model 关键字推断。"""
+        provider = (self.llm_provider or "").strip().lower()
+        if provider in {"openai", "anthropic"}:
+            return provider
+        probe = f"{self.llm_base_url} {self.llm_model}".lower()
+        if "anthropic" in probe or "claude" in probe:
+            return "anthropic"
+        return "openai"
+
+    def llm_credentials_ready(self) -> bool:
+        if self.resolved_llm_provider == "anthropic":
+            return bool(self.llm_api_key or self.anthropic_api_key)
+        return bool(self.llm_api_key)
 
     def public_summary(self) -> dict[str, object]:
         """脱敏后的配置摘要，可安全用于 UI 与日志。"""
@@ -65,13 +92,21 @@ class Settings:
             "erp_cache_ttl_seconds": self.erp_cache_ttl_seconds,
             "selection_cache_ttl_seconds": self.selection_cache_ttl_seconds,
             "default_site": self.default_site,
+            "default_currency": self.default_currency,
             "default_target_margin_pct": self.default_target_margin_pct,
-            "llm_configured": bool(self.llm_api_key),
+            "llm_configured": self.llm_credentials_ready(),
+            "llm_provider": self.resolved_llm_provider,
             "llm_model": self.llm_model or "(未配置)",
+            "llm_base_url": self.llm_base_url or "(默认)",
+            "crawler_timeout_seconds": self.crawler_timeout_seconds,
+            "crawler_max_retries": self.crawler_max_retries,
+            "crawler_delay_seconds": self.crawler_delay_seconds,
             "write_side_enabled": self.write_side_enabled,
             "erp_budget_cny": self.erp_budget_cny,
             "erp_demo_as_of": self.erp_demo_as_of,
             "erp_demo_sku": self.erp_demo_sku,
+            "state_dir": str(self.state_dir),
+            "activities_file": str(self.activities_file),
         }
 
 
@@ -96,13 +131,22 @@ def load_settings(
         erp_token_ttl_margin_seconds=int(env.get("ERP_TOKEN_TTL_MARGIN_SECONDS", "60")),
         erp_cache_ttl_seconds=int(env.get("ERP_CACHE_TTL_SECONDS", "300")),
         selection_cache_ttl_seconds=int(env.get("SELECTION_CACHE_TTL_SECONDS", "21600")),
-        default_site=env.get("DEFAULT_SITE", "US"),
+        default_site=(env.get("DEFAULT_SITE", "US") or "US").strip().upper(),
+        default_currency=(env.get("DEFAULT_CURRENCY", "USD") or "USD").strip().upper(),
         default_target_margin_pct=env.get("DEFAULT_TARGET_MARGIN_PCT", "25"),
+        llm_provider=(env.get("LLM_PROVIDER", "") or "").strip().lower(),
         llm_api_key=env.get("LLM_API_KEY", ""),
+        anthropic_api_key=env.get("ANTHROPIC_API_KEY", ""),
         llm_base_url=env.get("LLM_BASE_URL", ""),
         llm_model=env.get("LLM_MODEL", ""),
+        llm_timeout_seconds=float(env.get("LLM_TIMEOUT_SECONDS", "30")),
+        crawler_timeout_seconds=float(env.get("CRAWLER_TIMEOUT", "30")),
+        crawler_max_retries=int(env.get("CRAWLER_MAX_RETRIES", "3")),
+        crawler_delay_seconds=float(env.get("CRAWLER_DELAY", "1.0")),
         write_side_enabled=_as_bool(env.get("ERP_WRITE_SIDE_ENABLED"), False),
         erp_budget_cny=env.get("ERP_BUDGET_CNY", "10000"),
         erp_demo_as_of=env.get("ERP_DEMO_AS_OF", "2026-03-31"),
         erp_demo_sku=env.get("ERP_DEMO_SKU", "TEE-RD-S"),
+        state_dir=Path(env.get("APP_STATE_DIR") or STATE_DIR),
+        activities_file=Path(env.get("APP_ACTIVITIES_FILE") or ACTIVITIES_FILE),
     )

@@ -308,7 +308,12 @@ _CONTRACTS: tuple[ERPContract, ...] = (
         method="GET", path="/api/v1/inventory-aging", auth="bearer",
         params=("sku", "bucket", "limit", "offset"),
         whitelist_source="measured",
-        notes=("bucket 枚举：0–30 / 31–60 / 61–90 / 91–180 / 181–365 / >365 / 待核对", "age_days=null 标未知，不得按 0 天处理"),
+        max_limit=100,
+        notes=(
+            "bucket 枚举：0–30 / 31–60 / 61–90 / 91–180 / 181–365 / >365 / 待核对",
+            "age_days=null 标未知，不得按 0 天处理",
+            "实测服务端 limit 上限 100（limit=200 返回 400 分页参数越界），分页用 offset 翻页",
+        ),
     ),
 )
 

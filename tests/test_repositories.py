@@ -79,12 +79,12 @@ class TestSnapshotAndCache:
     def test_snapshot_store_create_get_list(self):
         store = SnapshotStore()
         datasets = {"inventory": [{"sku": "A", "qty": 1}]}
-        snap = store.create(agent="库存优化 Agent", as_of="2026-11-29", datasets=datasets, params={"sku": "A"})
+        snap = store.create(agent="智能供应链 Agent", as_of="2026-11-29", datasets=datasets, params={"sku": "A"})
         datasets["inventory"].append({"sku": "B", "qty": 2})  # 原列表后续修改不影响快照
         assert snap.as_of == date(2026, 11, 29)
         assert snap.snapshot_id.startswith("SNAP-20261129-")
         assert store.get(snap.snapshot_id).datasets["inventory"] == [{"sku": "A", "qty": 1}]
-        assert [s.snapshot_id for s in store.list("库存优化 Agent")] == [snap.snapshot_id]
+        assert [s.snapshot_id for s in store.list("智能供应链 Agent")] == [snap.snapshot_id]
         assert store.list("其他 Agent") == []
         with pytest.raises(DataMissingError):
             store.get("SNAP-NOT-EXIST")
@@ -103,7 +103,7 @@ class TestSnapshotAndCache:
         snap = capture_erp_snapshot(
             erp,
             store,
-            agent="自动补货 Agent",
+            agent="智能供应链 Agent",
             as_of=date(2026, 12, 24),
             contract_keys=["inventory", "shipments"],
             params_by_key={"inventory": {"sku": "DRS-RD-S"}},

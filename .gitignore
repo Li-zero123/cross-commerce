@@ -11,3 +11,4 @@ venv/
 *.log
 docs/
 .workbuddy/
+data/state/

@@ -187,8 +187,13 @@ def compute_replenishment(
     idempotency_key: str | None = None,
     existing_draft_qty: int | None = None,
     policy_version: PolicyVersion | None = None,
+    daily_sales_override: int | Decimal | None = None,
 ) -> ReplenishmentResult:
-    """确定性补货计算。任何停止条件命中即返回 STOPPED（不减少建议量凑预算）。"""
+    """确定性补货计算。任何停止条件命中即返回 STOPPED（不减少建议量凑预算）。
+
+    daily_sales_override：可选的显式日均销量覆盖（如销量预测基线，由调用方显式开启）；
+    为 None 时严格按 §9.2.1「最长窗口净销量 ÷ 窗口天数」。
+    """
     as_of_date = _coerce_date(as_of)
     policy = policy_version or DEFAULT_POLICY_VERSION
     common: dict[str, object] = {"policy_version": policy.version}
@@ -197,6 +202,10 @@ def compute_replenishment(
     daily = compute_daily_sales(sales_windows or [])
     if daily is None:
         return _stop("missing_sales", as_of=as_of_date)
+    if daily_sales_override is not None:
+        daily = to_decimal(daily_sales_override)
+        if daily < 0:
+            return _stop("invalid_rule", as_of=as_of_date)
     common["daily_sales"] = daily
 
     # 2) 规则完整性（交期/安全天数/MOQ/单位成本）

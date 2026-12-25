@@ -1,4 +1,4 @@
-"""自动补货 Agent 编排测试（FR-019 ~ FR-041，对齐 docs/02_replenishment_decision_parameters.md）。"""
+"""智能供应链 Agent（自动补货）编排测试（FR-019 ~ FR-041，对齐 docs/02_replenishment_decision_parameters.md）。"""
 from datetime import date
 from decimal import Decimal
 
@@ -57,7 +57,14 @@ def test_demo_inputs_match_parameter_doc_section3_exactly():
     assert run.checkpoint_state == "PENDING_APPROVAL"
     # FR-041：解释只拼装既有数字，不改变结论
     assert "2808.00" in run.explanation and "净缺口 51" in run.explanation
-    assert "写侧未启用" in run.explanation
+    assert "本地打桩" in run.explanation and "非真实 ERP 写入" in run.explanation
+    # FR-027：采购单对象创建即带状态与审批引用；写回前无 PO 号
+    assert run.purchase_order is not None
+    assert run.purchase_order.status == "pending_approval"
+    assert run.purchase_order.po_no is None
+    assert run.purchase_order.approval_ref == run.approval.request_id
+    assert run.purchase_order.quantity == 72
+    assert str(run.purchase_order.cargo_value) == "2808.00"
 
 
 def test_stop_conditions_short_circuit_and_record_ledger():
@@ -89,7 +96,9 @@ def test_idempotent_rerun_reuses_draft_and_approval():
     assert r2.status == "PENDING_APPROVAL"
     assert r2.draft_receipt.receipt_id == r1.draft_receipt.receipt_id
     assert r2.approval.request_id == r1.approval.request_id
-    assert r2.ledger_records[-1]["result"] == "idempotent_hit"
+    assert r2.ledger_records == r1.ledger_records  # ACC-025：不追加账本记录
+    assert r2.steps == r1.steps
+    assert len(agent.ledger) == 1
     assert len(agent.drafts.list("purchase_order")) == 1
 
 
@@ -107,13 +116,21 @@ def test_approval_state_machine_resume_and_reject():
         agent.resume(run.run_id, role="buyer")
     done = agent.resume(run.run_id, role="planner")
     assert done.status == "EXECUTED_LOCAL"
+    assert done.approval.state == ApprovalState.EXECUTED
+    assert done.approval.execution_ref == "PO-2026-0001"
+    assert done.purchase_order.po_no == "PO-2026-0001"
+    assert done.purchase_order.status == "confirmed"
+    assert done.purchase_order.write_mode == "local_stub"
     assert done.ledger_records[-1]["result"] == "executed_local"
-    assert done.ledger_records[-1]["detail"]["write_side_enabled"] is False
-    assert done.ledger_records[-1]["detail"]["execution_ref"].startswith("LOCAL-DRAFT-ONLY-")
+    assert done.ledger_records[-1]["detail"]["write_mode"] == "local_stub"
+    assert done.ledger_records[-1]["detail"]["erp_written"] is False
+    assert done.ledger_records[-1]["detail"]["execution_ref"] == "PO-2026-0001"
+    assert done.ledger_records[-1]["detail"]["approval_state"] == "EXECUTED"
 
     run2 = agent.run(build_demo_inputs(), idempotency_key="K-REJ")
     rejected = agent.reject(run2.run_id, actor="采购经理", reason="预算需复核")
     assert rejected.status == "REJECTED" and rejected.approval.state == ApprovalState.REJECTED
+    assert rejected.purchase_order.status == "rejected"
     assert rejected.ledger_records[-1]["result"] == "rejected"
 
 
@@ -132,12 +149,15 @@ def test_multi_approval_requires_all_approvers():
     assert agent.approve(run.run_id, approver="负责人").status == "APPROVED"
 
 
-def test_write_side_never_enabled_even_if_flag_true():
+def test_write_side_flag_true_still_uses_local_stub_and_never_claims_erp_write():
     agent = _agent(write_side_enabled=True)
     run = agent.run(build_demo_inputs(), idempotency_key="K-WRITE")
     agent.approve(run.run_id, approver="采购经理")
-    with pytest.raises(DomainError, match="写侧已冻结"):
-        agent.resume(run.run_id, role="planner")
+    done = agent.resume(run.run_id, role="planner")
+    assert done.status == "EXECUTED_LOCAL"
+    assert done.purchase_order.write_receipt["erp_written"] is False
+    assert done.purchase_order.write_receipt["mode"] == "local_stub"
+    assert done.ledger_records[-1]["detail"]["erp_written"] is False
 
 
 def test_rbac_and_policy_version_recalculation():
@@ -235,3 +255,56 @@ def test_build_erp_inputs_pushdown_filters_and_conservative_in_transit():
     assert run.status == "PENDING_APPROVAL"
     assert run.decision_metrics["daily_avg"] == "1"
     assert run.decision_metrics["effective_in_transit"] == 0
+
+
+def test_forecast_attached_and_optional_target_baseline_override():
+    from dataclasses import replace
+    from src.rules.replenishment import SalesWindow
+
+    agent = _agent()
+    # 默认：目标库存仍按最长窗口（演示金样 7d/30d 均为 4/天，结果不变）
+    run = agent.run(build_demo_inputs(), idempotency_key="K-FC-DEFAULT")
+    assert run.forecast is not None and run.forecast.ok
+    assert run.forecast.baseline_daily == Decimal("4.0000")
+    assert run.decision_metrics["daily_avg"] == "4"
+    assert run.decision_metrics["daily_avg_source"] == "longest_window"
+    assert "销量预测基线 4.0000" in run.explanation and "仍按规格最长窗口日均计算" in run.explanation
+
+    # 开启预测基线：7d 升温（70 件）而 30d 为 120 件 → 基线 (10+4)/2=7，与最长窗口 4 不同
+    hot = replace(
+        build_demo_inputs(use_forecast=True),
+        sales_windows=(SalesWindow(7, 70), SalesWindow(30, 120)),
+    )
+    run2 = _agent().run(hot, idempotency_key="K-FC-ON")
+    f = run2.forecast
+    assert f.ok and f.trend == "up" and f.baseline_daily == Decimal("7.0000")
+    assert run2.decision_metrics["daily_avg"] == "7.0000"
+    assert run2.decision_metrics["daily_avg_source"] == "forecast_baseline"
+    assert run2.decision_metrics["target_qty"] == "238.0000"  # 7 × (20+14)
+    assert run2.decision_metrics["suggested_qty"] == 168  # 净缺口 238−15−70=153 → ceil(153/24)×24
+    assert "按预测基线计算" in run2.explanation
+
+    # 预测未知时不回退臆造：仍按最长窗口口径，且不报错
+    missing_long = replace(build_demo_inputs(use_forecast=True), sales_windows=(SalesWindow(7, 28), SalesWindow(30, None)))
+    run3 = _agent().run(missing_long, idempotency_key="K-FC-MISS")
+    assert run3.forecast.status == "unknown"
+    assert run3.decision_metrics["daily_avg_source"] == "longest_window"
+    assert run3.status == "STOPPED" and run3.stop_code == "missing_sales"
+
+
+def test_assist_autonomy_denies_and_short_circuits_before_draft():
+    agent = _agent()
+    run = agent.run(build_demo_inputs(), autonomy="assist", idempotency_key="K-ASSIST")
+    assert run.status == "STOPPED" and run.stop_code == "policy_deny"
+    assert run.policy_result.decision.value == "deny"
+    assert run.draft_receipt is None and run.approval is None
+    assert run.ledger_records[-1]["result"] == "denied"
+    assert "policy_deny" in run.explanation
+
+
+def test_shared_empty_ledger_instance_is_not_replaced():
+    ledger = ActionLedger()
+    agent = ReplenishmentAgent(ledger=ledger, approvals=ApprovalMachine(), drafts=MemoryDraftRepository())
+    assert agent.ledger is ledger  # 空账本 len==0 不能被 `or` 当假值替换
+    agent.run(build_demo_inputs(), idempotency_key="K-SHARED")
+    assert len(ledger) == 1

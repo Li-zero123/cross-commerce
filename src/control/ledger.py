@@ -5,9 +5,10 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Mapping
 
 from src.control.policy import ActionIntent, PolicyResult
@@ -48,12 +49,61 @@ class LedgerRecord:
             "detail": dict(self.detail),
         }
 
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> "LedgerRecord | None":
+        """从 JSON 字典还原；时间或必填字段损坏返回 None（读取时跳过坏记录）。"""
+        try:
+            created_at = datetime.fromisoformat(str(raw["created_at"]))
+        except (KeyError, TypeError, ValueError):
+            return None
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        amount_raw = raw.get("amount")
+        try:
+            amount = Decimal(str(amount_raw)) if amount_raw is not None else None
+        except (InvalidOperation, ValueError):
+            amount = None
+        detail = raw.get("detail")
+        record_id = str(raw.get("record_id") or "")
+        if not record_id:
+            return None
+        return cls(
+            record_id=record_id,
+            action_type=str(raw.get("action_type") or ""),
+            target=str(raw.get("target") or ""),
+            risk_level=str(raw.get("risk_level") or ""),
+            result=str(raw.get("result") or ""),
+            approval_ref=raw.get("approval_ref"),
+            idempotency_key=raw.get("idempotency_key"),
+            policy_version=str(raw.get("policy_version") or ""),
+            created_at=created_at,
+            actor=raw.get("actor"),
+            amount=amount,
+            detail=dict(detail) if isinstance(detail, Mapping) else {},
+        )
+
+
+_SEQ_PATTERN = re.compile(r"LED-(\d+)$")
+
 
 class ActionLedger:
-    def __init__(self, clock: Callable[[], datetime] | None = None) -> None:
+    def __init__(self, clock: Callable[[], datetime] | None = None, store: Any | None = None) -> None:
         self._clock = clock or _utc_now
+        self._store = store
         self._records: list[LedgerRecord] = []
         self._seq = 0
+        if store is not None:
+            for raw in store.load_ledger():
+                record = LedgerRecord.from_dict(raw)
+                if record is not None:
+                    self._records.append(record)
+            self._seq = max((self._seq_of(r.record_id) for r in self._records), default=0)
+            self._seq = max(self._seq, len(self._records))
+
+    @staticmethod
+    def _seq_of(record_id: str) -> int:
+        match = _SEQ_PATTERN.search(record_id or "")
+        return int(match.group(1)) if match else 0
 
     def append(
         self,
@@ -86,6 +136,8 @@ class ActionLedger:
             detail=dict(detail or {}),
         )
         self._records.append(record)
+        if self._store is not None:
+            self._store.append_ledger(record.to_dict())
         return record
 
     def record_policy_outcome(
