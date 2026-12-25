@@ -3,9 +3,10 @@
 启动：streamlit run src/interface/streamlit_app.py
 - 智能供应链 Agent：自动补货、销量预测、库存优化、审计看板（含策略版本）四个页签；
 - 选品分析 Agent：九步调研 Pipeline + 智能助手（意图识别/单工具/通用问答）+ 图表与实时阶段状态；
-- 财务对账 / 广告经营 / 智能售后客服：骨架页（计算在后续批次实现）；
+- 财务对账 Agent：口径与扣费范围 / SKU 利润桥（含报表口径穿透与敏感性）/ 结算对账 / 月末回刷与历史四个页签；
+- 广告经营 / 智能售后客服：骨架页（计算在后续批次实现）；
 - 系统页可执行真实只读自检：health / 认证 / me / 25 个只读 GET 接口探测；
-- 写回：审批通过后写 PO（FR-027/028/029）——ERP 已实测 26 个接口全部只读，无采购写接口，按 ACC-015 使用本地打桩（erp_written=False 明示）；本地状态（账本/草稿/检查点/策略版本）落盘 data/state（APP_STATE_DIR 可覆盖）。
+- 写回：审批通过后写 PO（FR-027/028/029）——ERP 已实测 26 个接口全部只读，无采购写接口，按 ACC-015 使用本地打桩（erp_written=False 明示）；本地状态（账本/草稿/检查点/策略版本/财务运行记录）落盘 data/state（APP_STATE_DIR 可覆盖）。
 """
 from __future__ import annotations
 
@@ -33,11 +34,13 @@ from src.agents.product_research import (  # noqa: E402
     suggest_reference_params,
 )
 from src.agents.product_research_router import ProductResearchRouter  # noqa: E402
+from src.agents.finance import FinanceAgent  # noqa: E402
 from src.agents.inventory_optimization import (  # noqa: E402
     build_erp_inventory_inputs,
     build_golden_inventory_inputs,
     run_inventory_optimization,
 )
+from src.interface.finance_page import FINANCE_GOAL, FINANCE_NOTE, render_finance_page  # noqa: E402
 from src.agents.replenishment import CheckpointStore, ReplenishmentAgent  # noqa: E402
 from src.agents.replenishment_inputs import (  # noqa: E402
     DEMO_AS_OF,
@@ -96,13 +99,16 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
         ],
     },
     "财务对账 Agent": {
-        "goal": "先核口径、再拆要素、最后解释差异；回答销售增长利润为何下降、平台应结算与实际结算为何对不上。",
-        "note": "Phase 1 仅骨架。四类口径、利润桥、汇率校验（缺汇率即停）、对账匹配键与差异表、敏感性分析在 Phase 3 实现。",
-        "contracts": ["exchange_rates", "exchange_rates_history", "commercial_invoices", "accounts_receivable", "accounts_payable", "sales_orders", "shipments", "purchase_orders"],
+        "goal": FINANCE_GOAL,
+        "note": FINANCE_NOTE,
+        "contracts": [
+            "sales_orders", "sales_report", "exchange_rates", "exchange_rates_history",
+            "commercial_invoices", "accounts_receivable", "accounts_payable", "ad_traffic", "sales_returns",
+        ],
         "fields": [
-            {"label": "订单号", "name": "order_sn", "type": "text", "placeholder": "如 CS-DEMO-20261119-001"},
-            {"label": "币种", "name": "currency", "type": "select", "options": ["USD", "CNY"]},
-            {"label": "观察日 (as_of)", "name": "as_of", "type": "date", "default": date(2026, 11, 29)},
+            {"label": "SKU", "name": "sku", "type": "text", "placeholder": "如 TEE-RD-XL"},
+            {"label": "开始日期", "name": "date_from", "type": "date", "default": date(2025, 12, 1)},
+            {"label": "结束日期", "name": "date_to", "type": "date", "default": date(2025, 12, 7)},
         ],
     },
     "广告经营 Agent": {
@@ -166,6 +172,7 @@ def get_services() -> dict[str, Any]:
         default_marketplace=settings.default_site,
         default_target_margin_pct=settings.default_target_margin_pct,
     )
+    finance_agent = FinanceAgent(state_store=state_store)
     return {
         "settings": settings,
         "client": client,
@@ -182,6 +189,7 @@ def get_services() -> dict[str, Any]:
         "research_agent": research_agent,
         "research_llm": research_llm,
         "research_router": research_router,
+        "finance_agent": finance_agent,
     }
 
 
@@ -1747,7 +1755,7 @@ def main() -> None:
 
     with st.sidebar:
         st.title("跨境电商 Agent 平台")
-        st.caption("5 Agent 首期 · 智能供应链/选品分析已上线（写侧不启用）")
+        st.caption("5 Agent 首期 · 智能供应链 / 选品分析 / 财务对账已上线（写侧不启用）")
         pages = [SYSTEM_PAGE, RULES_PAGE, *AGENT_SPECS.keys()]
         selected = st.radio("导航", options=pages, label_visibility="collapsed")
         st.divider()
@@ -1768,6 +1776,12 @@ def main() -> None:
         st.caption(
             f"当前环境：站点默认 {settings.default_site} · 目标利润率 {settings.default_target_margin_pct}% · "
             "写侧不启用"
+        )
+    elif selected == "财务对账 Agent":
+        render_finance_page(services)
+        st.caption(
+            f"当前环境：数据目录 {settings.state_dir} · 财务口径版本 fin-caliber-2026.12 · "
+            "只读分析（不写 ERP / 不发起争议 / 不改账务 / 不改退款）"
         )
     else:
         render_agent_page(selected, AGENT_SPECS[selected])

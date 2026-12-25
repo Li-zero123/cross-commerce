@@ -1,0 +1,67 @@
+{
+  "sample": "TEE-RD-XL @ 2025-12-01~2025-12-07 (real ERP, read-only)",
+  "orders_total": 33,
+  "orders_fetched": 33,
+  "profit_summary": {
+    "included_orders": 32,
+    "excluded": {
+      "CANCELLED": 1
+    },
+    "gross": "1274.48",
+    "refund": "49.98",
+    "net_sales": "1224.50",
+    "fee": "169.03",
+    "cogs_usd": "274.12",
+    "settlement": "1055.47",
+    "contribution_profit": "781.35",
+    "contribution_rate_pct": "63.81"
+  },
+  "report_compare": {
+    "status": "MATCH",
+    "report": {
+      "net": "1055.47",
+      "fee": "169.03",
+      "cogs": "274.12",
+      "contribution": "781.35"
+    },
+    "computed": {
+      "net": "1055.47",
+      "fee": "169.03",
+      "cogs": "274.12",
+      "contribution": "781.35"
+    },
+    "delta": {
+      "net": "0.00",
+      "fee": "0.00",
+      "cogs": "0.00",
+      "contribution": "0.00"
+    }
+  },
+  "recon": {
+    "compared": 32,
+    "amount_matched": 32,
+    "matched_evidence_verified": 1,
+    "differences": 0,
+    "unmatched_expected": 0,
+    "unmatched_actual": 0,
+    "row_inflated": 0,
+    "currency_mismatch": 0,
+    "pending_evidence": 0,
+    "refund_orders": 1,
+    "refund_checks": [
+      {
+        "order_sn": "SO-20251205-000509",
+        "status": "matched",
+        "refund": "49.98",
+        "actual": "49.98"
+      }
+    ],
+    "unpriced_orders": 0,
+    "evidence_status_counts": {
+      "verified": 1,
+      "mismatch": 32
+    },
+    "exposure": {}
+  },
+  "fx_history_missing_notes": []
+}

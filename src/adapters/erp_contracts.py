@@ -194,10 +194,15 @@ _CONTRACTS: tuple[ERPContract, ...] = (
     ),
     ERPContract(
         key="sales_orders", index=11, name="销售订单", category="销售",
-        description="含 item_list 明细，约 115 万单，必须条件下推",
+        description="含 item_list 明细与 economics 经济快照，约 115 万单，必须条件下推",
         method="GET", path="/api/v1/sales-orders", auth="bearer",
         params=_SALES_ORDERS_PARAMS,
-        notes=("约 1,154,496 单", "销量聚合：item_list.quantity + order_time，剔除取消"),
+        notes=(
+            "约 1,154,496 单",
+            "销量聚合：item_list.quantity + order_time，剔除取消",
+            "实测 q + field=sku 可按 SKU 过滤（2026-12-25 复核）",
+            "economics 仅部分订单返回：缺失标缺经济快照，不按 0 成本/0 预期",
+        ),
     ),
     ERPContract(
         key="sales_report", index=12, name="销售与贡献利润汇总", category="销售",
@@ -205,6 +210,10 @@ _CONTRACTS: tuple[ERPContract, ...] = (
         method="GET", path="/api/v1/sales-report", auth="bearer",
         paginated=False,
         params=("kind", "granularity", "store_name", "site", "sku", "date_from", "date_to"),
+        notes=(
+            "kind=profit 返回展示型 metrics（净结算/平台费用/售出成本/贡献利润）与按日 summary",
+            "metrics 为展示字符串，仅作口径对照；金额以订单 economics 明细为准",
+        ),
     ),
     ERPContract(
         key="dashboard", index=13, name="仪表盘", category="报表",
@@ -259,7 +268,7 @@ _CONTRACTS: tuple[ERPContract, ...] = (
         method="GET", path="/api/v1/commercial-invoices", auth="bearer",
         params=("status", "limit", "offset"),
         whitelist_source="measured",
-        notes=("direction 非白名单参数；void 不计入有效结算",),
+        notes=("direction 非白名单参数；void 不计入有效结算", "不支持按订单号筛选，仅可按 status 查询/汇总"),
     ),
     ERPContract(
         key="accounts_receivable", index=21, name="应收账款", category="财务",
@@ -267,7 +276,8 @@ _CONTRACTS: tuple[ERPContract, ...] = (
         method="GET", path="/api/v1/accounts-receivable", auth="bearer",
         params=("order_sn", "currency", "limit", "offset"),
         whitelist_source="measured",
-        notes=("返回顶层 kind=receivable",),
+        max_limit=100,
+        notes=("返回顶层 kind=receivable", "实测 limit 上限 100（101 返回 400 分页参数越界）；按 order_sn 逐单查询", "无期间字段：周期按订单归属月归属"),
     ),
     ERPContract(
         key="accounts_payable", index=22, name="应付账款", category="财务",
@@ -275,7 +285,8 @@ _CONTRACTS: tuple[ERPContract, ...] = (
         method="GET", path="/api/v1/accounts-payable", auth="bearer",
         params=("order_sn", "currency", "limit", "offset"),
         whitelist_source="measured",
-        notes=("返回顶层 kind=payable",),
+        max_limit=100,
+        notes=("返回顶层 kind=payable", "实测 limit 上限 100（101 返回 400 分页参数越界）"),
     ),
     ERPContract(
         key="ad_traffic", index=23, name="广告事实", category="广告",

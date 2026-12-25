@@ -46,6 +46,18 @@ def _app() -> AppTest:
     return at
 
 
+def _df_has(at: AppTest, text: str) -> bool:
+    """DataFrame 宽表在 repr 中会被截断，按单元格逐列检查。"""
+    for df in at.dataframe:
+        val = df.value
+        if any(text in str(c) for c in val.columns):
+            return True
+        for col in val.columns:
+            if val[col].astype(str).str.contains(text, regex=False).any():
+                return True
+    return False
+
+
 def test_system_page_renders_without_exception():
     at = _app()
     assert at.radio[0].value == "系统状态与接口探测"
@@ -66,12 +78,72 @@ def test_rules_golden_page_all_pass():
 
 def test_remaining_agent_skeleton_pages_render_without_exception():
     at = _app()
-    for page in ["财务对账 Agent", "广告经营 Agent", "智能售后客服 Agent"]:
+    for page in ["广告经营 Agent", "智能售后客服 Agent"]:
         at.radio[0].set_value(page).run()
         assert not at.exception, f"{page} 渲染异常: {at.exception}"
         assert any(page in h.value for h in at.header)
         assert len(at.button) >= 1
         assert all(b.disabled for b in at.button)
+
+
+def test_finance_profit_tab_runs_demo():
+    at = _app()
+    at.radio[0].set_value("财务对账 Agent").run()
+    assert not at.exception
+    assert any("财务对账 Agent" in h.value for h in at.header)
+    run_buttons = [b for b in at.button if b.key == "fin-profit-run"]
+    assert len(run_buttons) == 1 and not run_buttons[0].disabled
+    run_buttons[0].click().run()
+    assert not at.exception
+    metrics = {(m.label, m.value) for m in at.metric}
+    assert ("净销售", "150.00") in metrics
+    assert ("贡献利润（广告前）", "120.00") in metrics
+    assert ("贡献率", "80.00%") in metrics
+    assert any("口径比对：MATCH" in s.value for s in at.success)
+    # 扣费范围表含 已扣（合并）/ 未分摊 / 未知
+    assert _df_has(at, "已扣（合并）")
+    assert _df_has(at, "头程与管理费") and _df_has(at, "未知")
+    pa = at.session_state["fin_profit"]
+    assert pa.summary.contribution_profit == 120
+    assert pa.report.status == "MATCH"
+    assert "广告前" in pa.explanation
+    # LLM 未配置 → 仍可点击，回退确定性解释
+    assert any(b.key == "fin-profit-llm" for b in at.button)
+    next(b for b in at.button if b.key == "fin-profit-llm").click().run()
+    assert not at.exception
+    assert any("离线确定性解释" in c.value for c in at.caption)
+
+
+def test_finance_recon_tab_runs_demo_and_history_tab():
+    at = _app()
+    at.radio[0].set_value("财务对账 Agent").run()
+    recon_buttons = [b for b in at.button if b.key == "fin-recon-run"]
+    assert len(recon_buttons) == 1
+    recon_buttons[0].click().run()
+    assert not at.exception
+    metrics = {(m.label, m.value) for m in at.metric}
+    assert ("金额对平", "1 单") in metrics
+    assert ("金额差异", "1 单") in metrics
+    assert ("有预期无结算", "0 单") in metrics
+    assert ("有结算无预期", "1 单") in metrics
+    ra = at.session_state["fin_recon"]
+    assert len(ra.result.differences) == 1
+    assert str(ra.result.differences[0].diff) == "5.00"
+    assert ra.result.differences[0].diff_direction == "应收少记"
+    assert _df_has(at, "SO-DEMO-0001") and _df_has(at, "应收少记") and _df_has(at, "待核实")
+    assert _df_has(at, "SO-DEMO-0003") and _df_has(at, "退款记录一致")
+    assert _df_has(at, "SO-DEMO-0004") and _df_has(at, "缺 economics")
+
+    # 利润桥也跑一次 → 历史记录 ≥2 → 同参数重跑给出回刷对比
+    at.button(key="fin-profit-run").click().run()
+    assert not at.exception
+    at.button(key="fin-profit-run").click().run()
+    assert not at.exception
+    pa2 = at.session_state["fin_profit"]
+    assert pa2.refresh_delta is not None
+    assert any("月末回刷对比" in i.value for i in at.info)
+    assert any(b.key == "fin-cmp-run" for b in at.button)
+    assert _df_has(at, "FIN-P-")
 
 
 def test_replenishment_page_runs_demo_and_approval_flow():

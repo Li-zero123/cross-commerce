@@ -14,6 +14,10 @@ from src.control.rbac import require_permission
 from src.domain.errors import InvalidTransitionError, PermissionDeniedError
 from src.rules.ads import AdDetailRow, aggregate_ad_rows, funnel_metrics
 from src.rules.after_sales import calculate_return_rate
+from src.rules.finance_profit import (
+    CALIBER_DEFINITIONS,
+    evaluate_order_economics,
+)
 from src.rules.knowledge import Citation, KnowledgeHit, RuleContext, RuleMeta, evaluate_rule_applicability, verify_citation
 from src.rules.profit import (
     SkuContribution,
@@ -23,6 +27,7 @@ from src.rules.profit import (
     run_sensitivity,
 )
 from src.rules.replenishment import InTransitShipment, SalesWindow, compute_replenishment
+from src.rules.settlement_recon import reconcile_settlement
 from src.rules.suppliers import SupplierOffer, select_supplier
 
 
@@ -104,6 +109,67 @@ def _replenishment_checks() -> list[GoldenCheck]:
     return checks
 
 
+def _golden_order(
+    order_sn: str,
+    *,
+    gross_cents: int = 10000,
+    refund_cents: int = 0,
+    fee_cents: int = 1000,
+    cogs_cny_cents: int = 7000,
+    fx: object = 7.0,
+    status_text: str = "已完成",
+    refund_status: str = "无",
+    with_economics: bool = True,
+) -> dict:
+    order: dict = {
+        "id": abs(hash(order_sn)) % 100000,
+        "order_sn": order_sn,
+        "order_time": "2026-01-05 10:00:00",
+        "currency": "USD",
+        "status_text": status_text,
+        "payment_status": "已支付",
+        "refund_status": refund_status,
+        "item_list": [{"sku": "GOLD-SKU", "quantity": 1, "unit_price": round(gross_cents / 100, 2)}],
+    }
+    if with_economics:
+        order["economics"] = {
+            "order_sn": order_sn,
+            "gross_cents": gross_cents,
+            "refund_cents": refund_cents,
+            "fee_cents": fee_cents,
+            "settlement_cents": gross_cents - fee_cents - refund_cents,
+            "cogs_cny_cents": cogs_cny_cents,
+            "fx_cny_per_usd": fx,
+        }
+    return order
+
+
+def _golden_ar(
+    rid: int,
+    order_sn: str,
+    due: str,
+    *,
+    ev: str = "verified",
+    paid: object = "100.00",
+    bal: object = "0.00",
+    currency: str = "USD",
+) -> dict:
+    return {
+        "id": rid,
+        "order_sn": order_sn,
+        "currency": currency,
+        "ordered_amount": due,
+        "due_amount": due,
+        "recorded_paid": paid,
+        "reversed_amount": "0.00",
+        "balance": bal,
+        "evidence_status": ev,
+        "voucher_ids": [rid],
+        "order_status": "已完成",
+        "source_resource": "sales-orders",
+    }
+
+
 def _finance_checks() -> list[GoldenCheck]:
     bridge = build_profit_bridge(
         price="1000", discount="50", refund="100",
@@ -152,6 +218,83 @@ def _finance_checks() -> list[GoldenCheck]:
             "；".join(f"{r.label} {r.before_contribution}→{r.after_contribution}" for r in sens),
             all(r.before_contribution == Decimal("300.00") and r.after_contribution == Decimal("250.00") for r in sens)
             and len({r.action_owner for r in sens}) == 3,
+        )
+    )
+
+    # ACC-027 四类口径 + 扣费范围表（已扣 / 已扣（合并）/ 未扣 / 未知）
+    sample = evaluate_order_economics(_golden_order("G-027"))
+    scope_statuses = {item.status for item in sample.fee_scope}
+    codes = {c.code for c in CALIBER_DEFINITIONS}
+    checks.append(
+        _check(
+            "ACC-027", "四类口径与扣费范围表（订单额/净实收/贡献利润/结算 + 扣费范围）",
+            "四类口径齐全；扣费范围含 已扣、已扣（合并）、未扣、未知",
+            f"口径 {sorted(codes)}；扣费状态 {sorted(scope_statuses)}",
+            len(CALIBER_DEFINITIONS) == 4
+            and {"order_amount", "net_receipt", "contribution_profit", "settlement"} <= codes
+            and {"已扣", "已扣（合并）", "未扣", "未知"} <= scope_statuses,
+        )
+    )
+
+    # ACC-031 对账与差异表（diff = 预期 − 实际；可回溯记录/凭证；缺费率/缺证据只标差异）
+    orders_031 = [_golden_order("G-O1", gross_cents=10000), _golden_order("G-O2", gross_cents=5000)]
+    recs_031 = {
+        "G-O1": [_golden_ar(11, "G-O1", "95.00", ev="mismatch", paid=None, bal=None)],
+        "G-O2": [_golden_ar(12, "G-O2", "50.00", paid="50.00", bal="0.00")],
+    }
+    extra_031 = [_golden_ar(13, "G-S3", "30.00", paid=None, bal=None)]
+    recon_031 = reconcile_settlement(orders_031, recs_031, extra_receivables=extra_031)
+    d31 = recon_031.differences[0] if recon_031.differences else None
+    checks.append(
+        _check(
+            "ACC-031", "对账与差异表（应收少记 +5.00 待验证；可回溯记录 ID/凭证；有结算无预期单列）",
+            "差异 +5.00 应收少记 hypothesis 且不认定平台收费错误；对平 1；有结算无预期 1",
+            f"diff={getattr(d31, 'diff', None)} {getattr(d31, 'diff_direction', '-')} {getattr(d31, 'category', '-')}；"
+            f"对平 {recon_031.amount_matched}；有结算无预期 {len(recon_031.unmatched_actual)}",
+            d31 is not None
+            and d31.diff == Decimal("5.00") and d31.diff_direction == "应收少记" and d31.category == "hypothesis"
+            and "不认定平台收费错误" in d31.hypothesis
+            and d31.actual_record_ids == ("11",) and d31.voucher_ids == ("11",)
+            and recon_031.amount_matched == 1 and len(recon_031.unmatched_actual) == 1,
+        )
+    )
+
+    # ACC-040 缺汇率即停（不使用当前汇率 / 不默认按 1）
+    no_fx = evaluate_order_economics(_golden_order("G-FX0", fx=None))
+    hist_missing = evaluate_order_economics(
+        _golden_order("G-FX1"),
+        fx_history={
+            "order_sn": "G-FX1", "date": "2026-01-05", "base_currency": "USD", "quote_currency": "CNY",
+            "rate": None, "source": "order_economics", "evidence_status": "missing",
+        },
+    )
+    checks.append(
+        _check(
+            "ACC-040", "缺汇率（停止并提示，不使用今天汇率或默认按 1）",
+            "fx 缺失 → FX_STOPPED missing_fx_rate；历史证据 missing → FX_STOPPED missing_fx_evidence；贡献利润 None",
+            f"{no_fx.status}/{no_fx.stop_code}；{hist_missing.status}/{hist_missing.stop_code}",
+            no_fx.status == "FX_STOPPED" and no_fx.stop_code == "missing_fx_rate" and no_fx.contribution_profit is None
+            and hist_missing.status == "FX_STOPPED" and hist_missing.stop_code == "missing_fx_evidence"
+            and hist_missing.contribution_profit is None,
+        )
+    )
+
+    # ACC-041 缺费率 / 缺明细：只标差异 / 只标待核对，不认定平台错误、不按 0 当完整利润
+    missing_econ = evaluate_order_economics(_golden_order("G-MISS", with_economics=False))
+    zero_cost = evaluate_order_economics(_golden_order("G-ZERO", cogs_cny_cents=0))
+    unpriced = reconcile_settlement(
+        [_golden_order("G-MISS", with_economics=False)],
+        {"G-MISS": [_golden_ar(21, "G-MISS", "100.00")]},
+    )
+    checks.append(
+        _check(
+            "ACC-041", "缺费率 / 缺明细（只标差异/待核对，不认定平台错误，不按 0 当完整利润）",
+            "缺 economics → 不纳入且贡献 None；成本为 0 → COST_MISSING；缺明细不计算预期（列待补）",
+            f"{missing_econ.status}/{zero_cost.status}；待补 {len(unpriced.unpriced)}；差异假设含「不认定平台收费错误」",
+            missing_econ.status == "MISSING_ECONOMICS" and missing_econ.contribution_profit is None
+            and zero_cost.status == "COST_MISSING" and zero_cost.contribution_profit is None
+            and len(unpriced.unpriced) == 1 and unpriced.amount_matched == 0 and not unpriced.differences
+            and "不认定平台收费错误" in (d31.hypothesis if d31 else ""),
         )
     )
     return checks
