@@ -1,9 +1,11 @@
-"""26 个 ERP 接口契约表（只读访问）。
+"""28 个 ERP 接口契约表（只读访问）。
 
 参数集合来源：
 - #1–#17：`docs/ERP接口测试记录.xlsx` 参数说明（17 个已实测 HTTP 200）；
-- #18–#26：2026-12-24 方案 A 只读实测白名单（见 `docs/ERP接口契约补齐_9接口.md`）。
-分页规则：`limit` 1–200，超限 ERP 返回 400「分页越界」；`offset >= 0`。
+- #18–#26：2026-12-24 方案 A 只读实测白名单（见 `docs/ERP接口契约补齐_9接口.md`）；
+- #27–#28：2026-12-26 按 `docs/ERP-OpenAPI.yaml`（v5.1.0）新增 customer-voice / sales-policies；
+  同时 commercial-invoices 增加 invoice_no / source_resource / source_id（支持逐单发票匹配）。
+分页规则：`limit` 1–200（部分接口实测上限 100），超限 ERP 返回 400「分页越界」；`offset >= 0`。
 """
 from __future__ import annotations
 
@@ -69,6 +71,11 @@ _AUDIT_LOGS_PARAMS = (
     "limit", "offset", "q", "field", "ids", "status", "date_from", "date_to", "method", "path",
     "actor", "payload", "created_at", "match",
 )
+_CUSTOMER_VOICE_PARAMS = (
+    "kind", "date_from", "date_to", "store_id", "record_id", "rating", "visibility", "history",
+    "limit", "offset",
+)
+_SALES_POLICIES_PARAMS = ("kind", "policy_no", "history", "limit", "offset")
 
 
 @dataclass(frozen=True)
@@ -86,6 +93,7 @@ class ERPContract:
     max_limit: int = MAX_LIMIT
     whitelist_source: str = "excel"
     notes: tuple[str, ...] = field(default_factory=tuple)
+    smoke_defaults: tuple[tuple[str, Any], ...] = ()
 
     @property
     def allowed_params(self) -> frozenset[str]:
@@ -126,8 +134,11 @@ class ERPContract:
         return num
 
     def smoke_params(self) -> dict[str, Any]:
-        """冒烟探测用最小安全参数：分页接口带 limit=1，其余空参数。"""
-        return {"limit": 1} if self.paginated else {}
+        """冒烟探测用最小安全参数：分页接口带 limit=1，其余空参数；有必填查询参数的契约带默认值。"""
+        params: dict[str, Any] = {k: v for k, v in self.smoke_defaults}
+        if self.paginated:
+            params["limit"] = 1
+        return params
 
 
 _CONTRACTS: tuple[ERPContract, ...] = (
@@ -266,9 +277,12 @@ _CONTRACTS: tuple[ERPContract, ...] = (
         key="commercial_invoices", index=20, name="商业发票", category="财务",
         description="销售/采购商业发票（status: draft/confirmed/void）",
         method="GET", path="/api/v1/commercial-invoices", auth="bearer",
-        params=("status", "limit", "offset"),
+        params=("invoice_no", "status", "source_resource", "source_id", "limit", "offset"),
         whitelist_source="measured",
-        notes=("direction 非白名单参数；void 不计入有效结算", "不支持按订单号筛选，仅可按 status 查询/汇总"),
+        notes=(
+            "direction 非白名单参数；void 不计入有效结算",
+            "实测 source_resource + source_id 可按原单逐单查询（sales-orders / purchase-orders），用于逐单发票匹配",
+        ),
     ),
     ERPContract(
         key="accounts_receivable", index=21, name="应收账款", category="财务",
@@ -326,6 +340,33 @@ _CONTRACTS: tuple[ERPContract, ...] = (
             "实测服务端 limit 上限 100（limit=200 返回 400 分页参数越界），分页用 offset 翻页",
         ),
     ),
+    ERPContract(
+        key="customer_voice", index=27, name="客户声音（商品评论/卖家反馈）", category="客服",
+        description="ERP product_reviews / seller_feedback，含评分、标题、正文、SKU、关联单号与处理历史",
+        method="GET", path="/api/v1/customer-voice", auth="bearer",
+        params=_CUSTOMER_VOICE_PARAMS,
+        whitelist_source="measured",
+        max_limit=100,
+        notes=(
+            "kind 枚举：reviews（默认）/ feedback；默认 visibility=active，不含 deleted",
+            "实测 kind=reviews total≈7228；无 sku/keyword 筛选参数，需按商品主数据匹配后的 SKU 客户端过滤",
+            "limit 上限 100（OpenAPI v5.1.0）",
+        ),
+    ),
+    ERPContract(
+        key="sales_policies", index=28, name="促销与订单规则版本", category="销售",
+        description="促销活动（eligible_skus + 有效期）与订单规则版本；kind 必填",
+        method="GET", path="/api/v1/sales-policies", auth="bearer",
+        params=_SALES_POLICIES_PARAMS,
+        whitelist_source="measured",
+        max_limit=100,
+        smoke_defaults=(("kind", "promotion"),),
+        notes=(
+            "kind 必填且枚举：promotion / rule（冒烟默认 promotion）",
+            "实测 promotion 返回 definition.eligible_skus / valid_from / valid_to；用于 FR-019 活动日历",
+            "history=1 须指定 policy_no；limit 上限 100",
+        ),
+    ),
 )
 
 BY_KEY: dict[str, ERPContract] = {c.key: c for c in _CONTRACTS}
@@ -348,5 +389,5 @@ def contract_for_path(path: str) -> ERPContract:
 
 
 def listable_contracts() -> tuple[ERPContract, ...]:
-    """可 GET 的只读接口（除 access-token 外的 25 个）。"""
+    """可 GET 的只读接口（除 access-token 外的 27 个）。"""
     return tuple(c for c in _CONTRACTS if c.method == "GET")

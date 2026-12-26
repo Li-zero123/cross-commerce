@@ -2,11 +2,14 @@
 
 数据源定义（唯一权威来源；禁止从销量序列反推活动窗口，避免循环论证）：
 - 本地 JSON 文件：默认 `data/activities/promotions.json`，可用环境变量 `APP_ACTIVITIES_FILE` 覆盖；
+- ERP 促销策略：`GET /api/v1/sales-policies?kind=promotion`（OpenAPI v5.1.0；按 eligible_skus 与
+  valid_from/valid_to 生成活动窗口，只取 enabled 的促销）；
 - 结构：`{"items": [{"sku": "DRS-RD-S", "start_date": "2026-12-10", "end_date": "2026-12-12",
   "label": "圣诞秒杀", "source": "运营活动日历"}]}`；
-- 窗口为闭区间 [start_date, end_date]，按 SKU 精确匹配；
+- 窗口为闭区间 [start_date, end_date]，按 SKU 精确匹配（忽略大小写）；本地与 ERP 窗口合并去重；
 - 文件不存在 → status="missing"；存在但无可用窗口 → "empty"；JSON 损坏 → "error"；
-  后三种情况都返回空窗口，不臆造活动窗口，并在补货证据里显式标注「未剔除」。
+  ERP 读取失败 → erp 日历 status="error"（不阻断本地窗口，合并状态与说明显式记录）；
+  后几种情况都返回空窗口，不臆造活动窗口，并在补货证据里显式标注「未剔除」。
 """
 from __future__ import annotations
 
@@ -125,6 +128,124 @@ def load_activity_calendar(
     )
 
 
+ERP_PROMOTION_PATH = "erp:/api/v1/sales-policies?kind=promotion"
+
+
+def load_erp_promotion_calendar(
+    erp: Any, *, sku: str, max_pages: int = 5
+) -> ActivityCalendar:
+    """从 ERP sales-policies?kind=promotion 读取启用中的促销窗口（按 SKU 精确匹配）。
+
+    - 读取失败 → status="error"、空窗口，note 写明原因（不阻断本地活动日历）；
+    - 无匹配促销 → status="empty"、空窗口，note 写明「未剔除」；
+    - definition 缺 eligible_skus / valid_from / valid_to 的记录跳过并计入 skipped_invalid，
+      不臆造窗口或按全 SKU 生效。
+    """
+    if erp is None:
+        return ActivityCalendar(
+            path=ERP_PROMOTION_PATH, status="error", windows=(),
+            note="未配置 ERP 适配器：未加载 ERP 促销策略（未剔除）",
+        )
+    try:
+        rows = list(erp.iter_items("sales_policies", {"kind": "promotion"}, max_pages=max_pages))
+    except Exception as exc:  # noqa: BLE001 - ERP 不可用不得阻断补货输入构造
+        return ActivityCalendar(
+            path=ERP_PROMOTION_PATH, status="error", windows=(),
+            note=(
+                f"ERP 促销策略读取失败（{type(exc).__name__}: {str(exc)[:120]}）："
+                "未剔除 ERP 活动峰值"
+            ),
+        )
+    target = str(sku or "").strip().upper()
+    windows: list[ActivityWindow] = []
+    skipped = 0
+    for row in rows:
+        if not isinstance(row, Mapping):
+            skipped += 1
+            continue
+        if row.get("enabled") is False:
+            continue
+        definition = row.get("definition")
+        if not isinstance(definition, Mapping):
+            skipped += 1
+            continue
+        eligible = definition.get("eligible_skus")
+        if not isinstance(eligible, (list, tuple)):
+            skipped += 1
+            continue
+        skus = {str(s or "").strip().upper() for s in eligible if str(s or "").strip()}
+        if target not in skus:
+            continue
+        start = _coerce_date(definition.get("valid_from"))
+        end = _coerce_date(definition.get("valid_to"))
+        if start is None or end is None or end < start:
+            skipped += 1
+            continue
+        policy_no = str(row.get("policy_no") or "").strip()
+        name = str(row.get("name") or "").strip() or policy_no or "ERP 促销"
+        version = row.get("version")
+        label = f"{name}（{policy_no}" + (f" v{version}" if version is not None else "") + "）"
+        windows.append(
+            ActivityWindow(
+                sku=str(sku).strip(),
+                start_date=start,
+                end_date=end,
+                label=label,
+                source=f"ERP 促销策略 {policy_no}".strip(),
+            )
+        )
+    windows.sort(key=lambda w: (w.start_date, w.end_date, w.sku, w.label))
+    if not windows:
+        return ActivityCalendar(
+            path=ERP_PROMOTION_PATH, status="empty", windows=(),
+            note=(
+                f"ERP 促销策略已读取（{len(rows)} 条）但无匹配 {sku} 的启用活动窗口：未剔除 ERP 活动峰值"
+            ),
+            skipped_invalid=skipped,
+        )
+    return ActivityCalendar(
+        path=ERP_PROMOTION_PATH, status="ok", windows=tuple(windows),
+        note=f"已加载 {len(windows)} 个 ERP 促销窗口（sales-policies?kind=promotion，SKU={sku}）",
+        skipped_invalid=skipped,
+    )
+
+
+def combine_activity_calendars(
+    local: ActivityCalendar, erp: ActivityCalendar | None
+) -> ActivityCalendar:
+    """合并本地活动日历与 ERP 促销窗口（按 sku/起止日/标签去重）。"""
+    if erp is None:
+        return local
+    merged: list[ActivityWindow] = []
+    seen: set[tuple[str, date, date, str]] = set()
+    for w in (*local.windows, *erp.windows):
+        key = (w.sku.strip().upper(), w.start_date, w.end_date, w.label)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(w)
+    merged.sort(key=lambda w: (w.start_date, w.end_date, w.sku, w.label))
+    if merged:
+        status = "ok"
+    elif local.status in ("missing", "error"):
+        status = local.status
+    elif erp.status in ("missing", "error"):
+        status = "error"
+    else:
+        status = "empty"
+    note = (
+        f"本地活动日历：{local.note}；ERP 促销策略：{erp.note}"
+        + (f"；合并后 {len(merged)} 个窗口" if merged else "")
+    )
+    return ActivityCalendar(
+        path=f"{local.path} + {erp.path}",
+        status=status,
+        windows=tuple(merged),
+        note=note,
+        skipped_invalid=local.skipped_invalid + erp.skipped_invalid,
+    )
+
+
 def window_for(day: date, sku: str, windows: Sequence[ActivityWindow]) -> ActivityWindow | None:
     for window in windows:
         if window.covers(day, sku):
@@ -166,7 +287,10 @@ def uncovered_promo_spikes(
 __all__ = [
     "ActivityCalendar",
     "ActivityWindow",
+    "ERP_PROMOTION_PATH",
+    "combine_activity_calendars",
     "load_activity_calendar",
+    "load_erp_promotion_calendar",
     "uncovered_promo_spikes",
     "window_for",
 ]

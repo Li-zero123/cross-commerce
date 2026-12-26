@@ -1,14 +1,18 @@
 # 跨境电商 Agent 平台（3 Agent 首期）
 
-Phase 1 已完成：Streamlit 工作台骨架 + 26 个 ERP 接口只读适配层 + 领域端口/金样仓储 + 一致性快照缓存 + 测试与真实只读冒烟。
+Phase 1 已完成：Streamlit 工作台骨架 + 28 个 ERP 接口只读适配层（OpenAPI v5.1.0 只读 GET 子集）+ 领域端口/金样仓储 + 一致性快照缓存 + 测试与真实只读冒烟。
 Phase 2 已完成：确定性规则引擎（补货/供应商/利润与汇率/对账/广告/退货/知识引用）+ 控制面（风险分级/自治矩阵/策略版本/审批状态机/动作账本/RBAC）+ 16 项金样自检。
 Phase 3 第一批（自动补货）已完成：端到端编排、演示/真实 ERP/离线金样三数据源、本地草稿与审批检查点、动作账本与确定性解释，Streamlit 页面已上线。
 Phase 3 第二批（选品分析）已完成：按《01_选品调研九步流程业务说明.md》对齐九个步骤（Amazon 搜索/商品详情/搜索建议、Google Trends、1688 频道页均为真实只读抓取），评论分析接入主商品星级分布与 Customers say 摘要，五维评分与报告关键假设齐全，Streamlit 页面已上线。
 Phase 3 第三批（智能供应链补齐）已完成：销量预测（确定性 7d/30d 基线 + 区间 + 置信度 + 疑似断货/促销峰值标注）、库存优化（结构拆解/账龄分桶[待核对单列]/周转与可售天数/滞销资金占用/只建议需人工确认）、审计看板与策略版本（多维过滤聚合、登记/激活/回滚/跨版本复算）、账本/草稿/检查点 JSON 持久化（data/state，重启可恢复审批与续跑）。
 Phase 3 第四批（选品分析补齐）已完成：意图识别（11 类，规则优先 + LLM 仅辅助歧义问句，失败回退规则）与意图路由（完整调研/单工具/通用问答，单工具失败降级问答）、通用问答（LLM 可用时由 LLM 回答，否则内置知识库降级并标注来源）、CLI（`python -m src.interface.cli`，/help /tools /clear /cache /history /exit）、Web 智能助手页签 + 实时阶段状态 + 图表（竞品价格、评论星级/情感、五维得分），以及 LLM 适配器（OpenAI 兼容 + Anthropic）与 FR-018 配置项。
-Phase 3 第五批（智能供应链闭环）已完成：修复 resume 幂等/接通审批单 EXECUTED/执行后重跑不回退状态；审批动作入账与审批角色鉴权（approver 角色分离）；策略版本注册表持久化（data/state/policies.json）与策略变更审计；活动日历数据源（data/activities/promotions.json）按活动窗口剔除活动峰值；采购单 PO 对象（FR-027）、写回权威校验与本地打桩回执（FR-028，ERP 无采购写接口）、PO 状态流转（FR-029）、FAILED 短路（FR-034）、resume 写回+审批执行+到货跟踪（FR-035/037，支持只读 /purchase-orders 实绩确认）。
+Phase 3 第五批（智能供应链闭环）已完成：修复 resume 幂等/接通审批单 EXECUTED/执行后重跑不回退状态；审批动作入账与审批角色鉴权（approver 角色分离）；策略版本注册表持久化（data/state/policies.json）与策略变更审计；活动日历数据源（data/activities/promotions.json）按活动窗口剔除活动峰值；采购单 PO 对象（FR-027）、写回权威校验与本地打桩回执（FR-028，写侧未启用）、PO 状态流转（FR-029）、FAILED 短路（FR-034）、resume 写回+审批执行+到货跟踪（FR-035/037，支持只读 /purchase-orders 实绩确认）。
 Phase 3 第六批（财务对账 Agent）已完成：四类口径与扣费范围表、订单 `economics` 利润桥（广告前口径、缺汇率/缺成本/缺经济快照不按 0）、报表口径穿透（`/sales-report?kind=profit` 与订单明细复算逐项一致）、单因素敏感性、结算对账（订单 gross vs 应收 due_amount，差异方向 / 未匹配两方向 / 一单多条 / 退款单分流 / 收款核验待核实）、确定性解释与 LLM 因果词护栏、口径版本化运行记录与月末回刷对比（data/state/finance_runs）；Streamlit 四页签上线（FR-042 ~ FR-056）。
 Phase 4（工作台完整版）已完成：范围收敛为 3 Agent（移除广告经营 / 智能售后客服页面，规则层通用模块保留用于金样）；新增工作台首页（Agent 卡片、快捷任务入口、待审批预览、最近运行）与跨 Agent 运行索引（data/state/runs/，补货检查点 / 选品调研 / 财务利润桥与对账自动写入，run_id 幂等更新）；新增审批中心（集中列出采购单审批单、approver 鉴权批准/驳回、planner 触发 resume 权威校验 + 写 PO 本地打桩 + 到货跟踪）；新增全局审计（3 Agent 运行记录 + 动作账本多维过滤聚合）与统一 JSON 导出（运行索引 / 补货摘要 / 财务记录 / 动作账本，财务与选品页支持单次结果导出）；GitHub Actions 离线 CI（pytest + 金样自检）。
+只读数据补齐（2026-12-26，依据 `docs/ERP-OpenAPI.yaml` v5.1.0，全部只读 GET；未启用任何写接口）：
+- 财务对账：`/commercial-invoices?source_resource=sales-orders&source_id=<订单ID>` 逐单匹配商业发票（仅 confirmed 有效，draft/void 不计有效；金额/币种/未登记/查询失败分型，发票一致不替代应收与收款核对）；
+- 选品分析：评论优先取 ERP `/customer-voice?kind=reviews`（按关键词匹配商品 SKU 后客户端过滤，无匹配回退公开评论抓取/摘要口径）；供应商阶段补充 ERP `/supplier-quotes`（报价/币种/起订量/起订金额/交期/有效期/版本/状态，保留原币种）；
+- 智能供应链：活动日历合并 ERP `/sales-policies?kind=promotion` 促销窗口（`eligible_skus` + `valid_from/valid_to`），与本地活动日历去重合并并在证据中分别标注来源；`/sales-policies` 与 `/customer-voice` 新登记为契约 #27/#28。
 
 - 业务基准：`docs/00_跨境电商 Agent 平台需求规格说明书.md`（V1.2）
 - 补货指标口径：`docs/02_replenishment_decision_parameters.md`
@@ -24,8 +28,8 @@ Phase 4（工作台完整版）已完成：范围收敛为 3 Agent（移除广�
 |---|---|
 | 销量预测 | 确定性基线（7d/30d 移动平均 + 区间假设），不训练机器学习模型 |
 | 技术栈 | Python 3.11+ / Streamlit；确定性计算为独立纯 Python 模块 |
-| ERP 契约 | 26 个接口全部实测可用（方案 A）；`ad-report` 无必填参数，裸调用 200 |
-| 写侧 | **不启用**：代码中不存在采购写接口，只做本地草稿 + 审批单 + `custom_order_sn` 幂等键占位 |
+| ERP 契约 | 28 个只读 GET 接口全部实测可用（含 2026-12-26 新增 `customer-voice` / `sales-policies` 与 `commercial-invoices` 逐单查询）；`ad-report` 无必填参数，裸调用 200 |
+| 写侧 | **本期仍不启用**：OpenAPI v5.1.0 虽列出采购/发票/报价等写接口，但本项目只登记并调用只读 GET 契约；代码中无写接口方法，仅本地草稿 + 审批单 + `custom_order_sn` 幂等键占位 + 本地打桩回执（`erp_written=False`） |
 | 工期/团队规模 | 不作为约束，按相对阶段推进 |
 
 ## 目录结构
@@ -40,26 +44,28 @@ src/
     models.py               ERPPage / Snapshot / DraftReceipt
     ports.py                ERPPort / 各 Repository / LLMPort 协议
   adapters/
-    erp_contracts.py        26 接口契约表（路径/白名单/分页/冒烟参数）
+    erp_contracts.py        28 接口契约表（路径/白名单/分页/冒烟参数；含 customer-voice、sales-policies 与 commercial-invoices 逐单查询参数）
     erp_client.py           token 获取与刷新、Bearer、白名单、重试、错误封套、TLS
     erp_adapter.py          ERPPort 实现：query / iter_items / query_raw / probe_all
     amazon_crawler.py       Amazon 搜索爬虫核心类（解析结果总数；从 docs/爬虫/ 拆出，无 UI 耦合）
     amazon_product.py       Amazon 商品详情爬虫（品牌/BSR/五点/图片/视频/A+/星级分布/Customers say/面包屑）
     amazon_autocomplete.py  Amazon 搜索建议爬虫（关键词研究）
+    amazon_reviews.py       Amazon 公开评论页爬虫（FR-008 逐条评论尝试；登录/验证码/风控页不绕过，返回原因）
+    erp_selection_data.py   选品 ERP 只读适配：customer-voice 评论（按商品 SKU 客户端过滤）与 supplier-quotes 报价
     supplier_1688.py        1688 频道页供应商爬虫（报价/起订量/供应商/商品链接）
     google_trends.py        Google Trends 核心类（从 docs/爬虫/google_trends_demo.py 拆出，无 UI 耦合）
     llm_client.py           LLM 适配器：OpenAI 兼容（DeepSeek/硅基流动等）+ Anthropic；缺 Key 显式不可用
-    purchase_order_writer.py 采购单写回端口：LocalStubPurchaseOrderWriter（ERP 无写接口，回执 erp_written=False）
+    purchase_order_writer.py 采购单写回端口：LocalStubPurchaseOrderWriter（本期写侧未启用，本地打桩回执 erp_written=False）
     llm_stub.py             LLM 未配置时的显式降级占位
   agents/
     replenishment_inputs.py 演示金样 / 真实 ERP / 离线金样三输入构造（口径对齐参数说明）
     replenishment.py        智能供应链 Agent（自动补货）编排：停止短路、审批、检查点、账本、解释
     replenishment_codec.py  补货运行态/审批/草稿/供应商评分 JSON 编解码（检查点持久化）
     inventory_optimization.py 库存优化输入构造（真实 ERP / 金样）与执行
-    product_research.py     选品九步 Pipeline 编排：数据源端口、6h 缓存、提前终止、显式降级、单工具执行、阶段进度回调
+    product_research.py     选品九步 Pipeline 编排：数据源端口（含公开评论源）、6h 缓存、提前终止、显式降级、单工具执行、阶段进度回调与 stream_run() 阶段流式事件
     product_research_router.py 选品意图路由与通用问答：单工具失败降级问答、LLM/内置知识库、Markdown 输出
     run_index.py            跨 Agent 运行索引记录构造（运行摘要 / 状态标签 / 需关注判定）
-    finance_inputs.py       财务对账输入构造：演示金样（SKU-A · 2026-01）与真实 ERP（订单+应收+历史汇率+退货单+报表口径）
+    finance_inputs.py       财务对账输入构造：演示金样（SKU-A · 2026-01）与真实 ERP（订单+应收+历史汇率+退货单+逐单商业发票+报表口径）
     finance.py              财务对账编排：利润桥/对账分析、证据化解释、LLM 因果词护栏、口径版本化运行记录与月末回刷对比
   repositories/
     memory.py               金样 JSON 仓储 + 草稿仓储（同键同内容幂等，可选 JSON 持久化）
@@ -73,7 +79,7 @@ src/
   rules/
     replenishment.py        补货公式、8 类停止条件、有效在途抵扣、审批路由
     forecast.py             销量预测确定性基线（7d/30d 移动平均、趋势、区间、置信度、疑似异常）
-    activities.py           活动日历数据源（FR-019 活动峰值剔除：读取活动窗口 + 未覆盖疑似峰值提示）
+    activities.py           活动日历数据源（本地 JSON + ERP sales-policies?kind=promotion 促销窗口；先合并去重，未覆盖疑似峰值仅提示）
     purchase_orders.py      采购单权威校验（FR-028：供应商须在主数据、数量 > 0，fail-closed）
     suppliers.py            合规过滤 + 加权评分（40/30/20/10）+ 推荐理由
     inventory_optimization.py 库存结构、账龄分桶、周转/可售天数、滞销、只建议需人工确认
@@ -81,15 +87,17 @@ src/
     reconciliation.py       对账匹配键、行膨胀、符号语义、缺费率版本、差异排序（结算明细通用规则）
     finance_profit.py       四类口径与扣费范围表、订单 economics 利润桥、SKU 汇总（高精度累加）、报表口径穿透、敏感性
     settlement_recon.py     结算对账（订单 gross vs 应收 due_amount）、差异分类/排序、未匹配两方向、退款单核对、收款核验
+    invoice_matching.py     商业发票逐单匹配（按订单 ID 查询；仅 confirmed 有效；金额/币种/草稿/作废/未登记/查询失败分型）
     ads.py                  漏斗指标、按币种×归因窗口加权聚合、预算上限
     after_sales.py          退货率与低样本保护
     knowledge.py            规则适用性、冲突处理、引用支持性核验
-    intent.py               选品意图识别（FR-001）：11 类意图、关键词/站点/附加参数抽取、LLM 辅助与回退
-    product_research.py     选品九步统计/利润规则表/类目树/关键词/评论摘要词典/供应商/五维评分/报告
+    intent.py               选品意图识别（FR-001）：11 类意图、关键词/站点/附加参数（含人民币成本、1688 预算/MOQ）抽取、11 个文档模拟问题、LLM 辅助与回退
+    product_research.py     选品九步统计/利润规则表/类目树/关键词（含 FR-009 预设词兜底）/评论（逐条/摘要）词典/供应商/五维评分与理由/完整报告
     golden.py               20 项验收金样自检（离线）
   interface/
     streamlit_app.py        工作台：工作台首页 / 3 Agent 页面（智能供应链四页签、选品双页签、财务四页签）+ 审批中心 + 全局审计 + 规则金样自检 + 系统页
     workbench_pages.py      工作台统一页面：工作台首页、审批中心、全局审计与导出中心
+    product_research_page.py 选品分析 Agent 页面：双页签（九步选品调研 / 智能助手），实时九步步骤条、分步图表、11 个模拟问题一键填入、按路由分型展示
     finance_page.py         财务对账 Agent 页面（口径与扣费范围 / SKU 利润桥 / 结算对账 / 月末回刷与历史）
     cli.py                  选品分析 CLI（FR-017）：/help /tools /clear /cache /history /exit，输出 Markdown
     amazon_crawler_demo.py  Amazon 搜索爬虫独立演示页（复用 src/adapters/amazon_crawler.py）
@@ -97,7 +105,7 @@ src/
 data/golden/                只读金样示例数据（含 inventory_aging.json 演示账龄批次）
 data/activities/            活动日历数据源（promotions.json，默认空日历；APP_ACTIVITIES_FILE 可覆盖）
 data/state/                 本地运行状态（账本 JSONL / 草稿 / 检查点 / policies.json / finance_runs/ / runs/；已 gitignore，APP_STATE_DIR 可覆盖）
-scripts/smoke_erp.py        26 接口真实只读冒烟
+scripts/smoke_erp.py        28 接口真实只读冒烟
 tests/                      pytest 单元/契约/界面测试（离线）
 ```
 
@@ -146,21 +154,21 @@ streamlit run src/interface/streamlit_app.py
 - 「工作台首页」页：3 个 Agent 卡片（运行记录数 / 需关注数 / 最近运行）与快捷任务入口、待审批预览、最近运行（跨 Agent 运行索引，落盘 `data/state/runs/`），支持下载全部运行索引 JSON。
 - 「审批中心」页：集中列出智能供应链采购单审批单（待审批 / 已批准待执行 / 已执行 / 驳回 / 失败），`approver` 角色批准/驳回（其他角色被 PermissionDenied 拒绝）、`planner` 触发 resume（权威校验 → 写 PO 本地打桩 `erp_written=False` → 审批单 EXECUTED → 到货跟踪）；已执行运行可按检查日期只读刷新到货状态，并可跳转到智能供应链页查看该次运行。
 - 「全局审计」页：运行记录（3 Agent）按 Agent / 状态 / 关键字 / 时间 / 仅需关注过滤并计数聚合；动作账本按动作 / 风险 / 结果 / 对象 / 策略版本 / 时间过滤聚合；导出中心统一下载运行索引、补货运行摘要、财务运行记录、动作账本 JSON。
-- 「系统状态与接口探测」页：脱敏配置、ERP 连接自检（health / 认证 / me）、25 个只读 GET 接口真实探测、26 接口契约台账、缓存与快照状态。
+- 「系统状态与接口探测」页：脱敏配置、ERP 连接自检（health / 认证 / me）、27 个只读 GET 接口真实探测、28 接口契约台账、缓存与快照状态。
 - 「规则引擎金样自检」页：离线运行 20 项 ACC 金样（补货/供应商/利润桥/汇率/多 SKU/敏感性/四类口径与扣费范围/结算对账差异表/缺汇率停止/缺明细不按 0/广告漏斗与加权/退货率/引用核验/零分母/控制面）。
 - 「智能供应链 Agent」页（四个页签）：
   - 自动补货：演示 SKU `TEE-RD-S @ 2026-03-31` / 真实 ERP 只读 GET / 离线金样 JSON 三数据源；展示决策计算链、库存事实、活动峰值剔除证据、销量预测摘要、Pipeline 步骤、供应商评分、采购草稿与采购单 PO（状态/审批引用/写回回执）、审批单、到货跟踪、账本与解释；审批需选择审批角色（仅 `approver` 可批准/驳回，planner/buyer/viewer 被拒绝）且审批人须在审批链内，每次批准/驳回入账；批准后 resume 依次做权威校验 → 写 PO（本地打桩，`erp_written=False`）→ 审批单 EXECUTED → 到货跟踪，失败则 FAILED 短路；已执行/已驳回/已失败后重复 resume 与同键重跑均幂等（不追加账本、不回退状态、不重复分配 PO 号）；可勾选「目标库存使用销量预测基线」（默认关闭，保持规格最长窗口口径）；真实 ERP 下可勾选「尝试在途扫描」；辅助档 assist 下写操作 deny 并短路，不生成草稿与审批单；另有「刷新到货状态（只读 /purchase-orders）」按钮按检查日期与 ERP 实绩确认 scheduled/arrived。
   - 销量预测：确定性 7d/30d 基线、趋势、区间、置信度、假设/限制、逐日序列疑似断货/促销峰值标注；样本不足返回未知/低置信；疑似促销峰值未被活动日历覆盖时在补货证据中计数提示（不自动剔除）。
   - 库存优化：库存结构（按仓库/本地-FBA）、账龄分桶（待核对/缺失单列，不计入滞销）、周转与可售天数（零分母未知）、滞销金额、补货/清库/调拨/账龄取证建议（全部需人工确认、不执行任何库存动作）、数据缺口与取证清单。
   - 审计看板：动作账本按动作/风险/结果/对象/策略版本/时间范围过滤与计数聚合；策略版本登记、激活/回滚与跨版本复算；策略版本注册表持久化到 `data/state/policies.json`，登记/激活/回滚自动写入账本（`action_type=policy_version`）。
-- 「选品分析 Agent」页（两个页签）：
-  - 九步选品调研：主表单只保留业务必需项（关键词、站点、趋势范围、售价/成本/目标利润率、FBA 档位；默认站点与目标利润率取配置）；采集条数、详情抽样、1688 报价上限/起订量、缓存刷新收进「高级参数」。**售价/成本默认仅为演示值，不随关键词自动变化**，可点「按品类获取参考参数」实时采集 Amazon 搜索价格中位数与 1688 报价中位数（÷ 汇率）回填并展示样本量/区间/样例标题，且与 Pipeline 共用缓存；换关键词后提示旧值失效。按固定九步执行，运行中占位表实时显示各阶段「等待/运行中/完成/失败（显式降级或触发终止）/跳过」，完成后展示步骤条、趋势曲线、类目树、竞品表与价格图、评论星级/情感图与摘要洞察、关键词表、利润明细与假设、1688 供应商表、五维得分图与评分、结论与证据表、Markdown 报告下载。
-  - 智能助手（意图识别 / 单工具 / 通用问答）：自然语言输入经规则优先识别 11 种意图（LLM 可用时仅辅助歧义问句，失败回退规则）；完整调研走九步 Pipeline 并同步到「九步选品调研」页签；单工具只执行对应阶段并复用 6 小时缓存；无法识别或单工具失败按 FR-002 降级为通用问答；问答显示来源（LLM / 内置知识库 / 未命中能力指引）与判定依据；提供会话记录与「清空会话」。
+- 「选品分析 Agent」页（两个页签，`src/interface/product_research_page.py`）：
+  - 九步选品调研：输入区含示例填充（「使用示例：美国站宠物饮水机」）与主参数（关键词、站点、趋势范围、售价/成本/目标利润率、FBA 档位）；「按品类获取参考参数」实时采集 Amazon 搜索价格中位数与 1688 报价中位数回填并显示样本量/区间/样例标题（与 Pipeline 共用缓存，换关键词提示旧值失效，失败不覆盖原值）；高级参数含采集条数、详情抽样、**每个 ASIN 逐条评论抽样条数**、1688 报价上限/起订量、刷新缓存。点击运行经 `stream_run()` 逐阶段推送事件实时刷新九步步骤条（等待/运行中/完成/失败（显式降级）/触发终止/跳过）；完成后展示运行参数、流程状态/降级步骤数/综合总分/缓存命中、九步步骤表、分步详情（趋势曲线、类目树、竞品表+价格图+评分–价格散点图、评论星级/情感图+实际逐条评论表或回退口径提示（评论优先取 ERP `customer-voice` 匹配商品 SKU，无匹配回退公开评论/摘要；实际评论表含 SKU/平台列）、关键词表、利润明细与假设、1688 供应商表+**ERP supplier-quotes 已登记报价表**（含税单价/币种/起订量/起订金额/交期/有效期/版本/状态，保留原币种，状态统计显示有效/过期）+Alibaba 未接入说明、五维得分表含权重/得分/**评分理由**）、结论与证据表、完整 Markdown 报告（执行摘要/市场概览/趋势/类目/竞品/评论洞察/关键词策略/利润测算/供应商信息/综合评分与建议/关键假设/待补数据清单/下一步行动建议）与 MD/JSON 下载。
+  - 智能助手（意图识别 / 单工具 / 通用问答）：内置文档 11 个模拟问题下拉选择 +「填入问题」一键填入；自然语言输入经规则优先识别 11 种意图（LLM 仅辅助歧义问句，失败回退规则）；显示意图/关键词/站点/路由/判定依据/原始抽取参数/**实际生效参数**（人民币成本按 7.1 折算为 USD、1688 预算与起订量过滤）；完整调研走九步 Pipeline 并同步到「九步选品调研」页签；单工具只执行对应阶段并复用 6 小时缓存、按阶段渲染图表/表格；无法识别或单工具失败按 FR-002 降级为通用问答；问答显示来源（LLM / 内置知识库 / 未命中能力指引）；含会话记录与「清空会话」。
 - 独立演示页：`streamlit run src/interface/amazon_crawler_demo.py` 与 `streamlit run src/interface/google_trends_demo.py`。
 - 「财务对账 Agent」页（四个页签）：
   - 口径与扣费范围：四类口径（订单额 / 净实收 / 贡献利润 / 结算额）定义、证据来源与使用边界；课堂基准与本次汇总的扣费范围表（已扣 / 已扣（合并）/ 未扣 / 未知）；差异与收款核验边界速查。
   - SKU 利润桥：演示金样（`SKU-A · 2026-01`，净销售 150 / 贡献利润 120（广告前）/ 贡献率 80% / 报表口径 MATCH）或真实 ERP（默认 `TEE-RD-XL @ 2025-12-01~07`，只读）；按 `economics` 逐单计算利润桥、贡献率（Σ金额加权，不用行均值）、逐单汇率证据与停止码、扣费范围表、逐单明细、未纳入/停止明细、报表口径穿透（`/sales-report?kind=profit` vs 订单复算，MATCH/DIFF/UNAVAILABLE）、单因素敏感性（退款/广告费/商品成本 +50，责任动作不同）、LLM 可选改写解释（无证据因果词护栏，未配置回退确定性解释）。
-  - 结算对账：订单 `gross_cents` vs 应收 `due_amount`（差异 = 预期 − 实际，正 = 应收少记 / 负 = 应收多记）；差异表（原单号/原记录 ID/凭证 ID/证据状态/收款核验/待验证假设/下一步取证）、未匹配两方向（有预期无结算 / 有结算无预期）、一单多条、币种不一致、待补证据、退款单分流核对（退货单 `refund_view`）、缺 `economics` 待补明细、对平明细（金额对平 ≠ 已收款）、AP 参考查询（不参与销售结算差异）。
+  - 结算对账：订单 `gross_cents` vs 应收 `due_amount`（差异 = 预期 − 实际，正 = 应收少记 / 负 = 应收多记）；差异表（原单号/原记录 ID/凭证 ID/证据状态/收款核验/待验证假设/下一步取证）、未匹配两方向（有预期无结算 / 有结算无预期）、一单多条、币种不一致、待补证据、退款单分流核对（退货单 `refund_view`）、缺 `economics` 待补明细、**商业发票逐单匹配**（按 `/commercial-invoices?source_resource=sales-orders&source_id=订单ID`；仅 confirmed 有效，draft/void 不计有效，金额/币种/未登记/查询失败分型；发票一致不代表已收款）、对平明细（金额对平 ≠ 已收款）、AP 参考查询（不参与销售结算差异）。
   - 月末回刷与历史：运行记录表（run_id / 口径版本 / 数据源 / SKU / 业务期间 / 观察时间 / 摘要）；同参数重跑自动显示与上一版的指标变化；可任选两次同类型运行对比（不修改历史）。记录落盘 `data/state/finance_runs/`，永不覆盖旧结论；支持单次利润桥/对账结果 JSON 导出。
 - 按范围决策，广告经营 Agent 与智能售后客服 Agent 不再提供页面（通用规则模块 `rules/ads.py`、`rules/after_sales.py`、`rules/knowledge.py` 保留并用于金样自检）；选品页签支持 Markdown 报告与结构化 JSON 下载；智能供应链页签支持本次运行 JSON 下载（检查点/PO/审批/证据）。
 
@@ -178,19 +186,23 @@ python -m src.interface.cli "趋势分析 pet water fountain 英国站 过去3�
 ## 测试与冒烟
 
 ```bash
-python -m pytest                      # 332 tests（离线，含 Streamlit AppTest 与九步 Pipeline）
+python -m pytest                      # 374 tests（离线，含 Streamlit AppTest 与九步 Pipeline）
 python scripts/smoke_erp.py --json-out output/phase1_smoke_erp_report.json
 ```
 
 最新实测结果：
 
-- `pytest`：332 passed（Phase 1 契约/客户端/仓储 + Phase 2 规则/控制面/金样 + Phase 3 自动补货/选品分析/销量预测/库存优化/审计与策略版本/持久化 + 供应链闭环（PO/写回校验/FAILED/到货确认/审批角色/活动日历/策略版本持久化）+ 选品意图路由/通用问答/LLM 适配器/CLI + 财务对账（口径/利润桥/报表穿透/敏感性/结算对账/退款单/回刷/护栏/页面）+ Phase 4 工作台（运行索引/首页/审批中心/全局审计/导出））
+- `pytest`：374 passed（Phase 1 契约/客户端/仓储 + Phase 2 规则/控制面/金样 + Phase 3 自动补货/选品分析/销量预测/库存优化/审计与策略版本/持久化 + 供应链闭环（PO/写回校验/FAILED/到货确认/审批角色/活动日历/策略版本持久化）+ 选品意图路由/通用问答/LLM 适配器/CLI + 财务对账（口径/利润桥/报表穿透/敏感性/结算对账/退款单/回刷/护栏/页面）+ Phase 4 工作台（运行索引/首页/审批中心/全局审计/导出）+ 选品重建（11 个模拟问题参数路由/公开评论抓取与回退/关键词兜底/评分理由/报告章节/stream_run/页面交互）+ 只读补齐（逐单发票匹配/ERP customer-voice/ERP supplier-quotes/ERP 促销活动日历））
 - 金样自检：**20/20 PASS**（ACC-011/012/013/017/026/027/028/029/030/031/032/033/034/037/038/040/041/042/043/045）
 - GitHub Actions：`.github/workflows/ci.yml` 离线执行 `pytest` 与金样自检（不需要 ERP 凭据）
 - 财务对账真实只读实测（2026-12-25，`TEE-RD-XL @ 2025-12-01~07`）：`/sales-report?kind=profit` 四项（净结算 1055.47 / 平台费用 169.03 / 售出成本 274.12 / 贡献利润 781.35）与订单 `economics` 复算逐项一致（差额 0.00）；结算对账 32 单金额对平（0 差异）、1 单退款单核对一致、1 单已取消不计入；缺 `economics` 的 2026 演示订单走待补明细/缺经济快照路径不按 0
+- 只读补齐真实实测（2026-12-26）：
+  - 财务逐单发票：`TEE-RD-XL @ 2025-12-01~07` 33 单逐单向 `/commercial-invoices?source_resource=sales-orders&source_id=` 查询，0 单有发票记录（33 单 `missing`，不据此认定违规）；另抽 2026-09 订单验证正例 `SO-20260901-000364` confirmed `CI-S-20260901-1122343` 36.99 USD 与 `gross_cents=3699` 一致（`matched`），`SO-20260916-000001` 仅 draft 标 `draft_only`；
+  - 选品 ERP 数据：`针织半身裙` 匹配 31 个 SKU，`customer-voice` 扫描 100 条即匹配 5 条真实评论（`SKT-OL-XS` 等；截断标记按请求条数判断），无商品匹配的关键词（如 `pet water fountain`）不发起评论扫描并回退原口径；`supplier-quotes` 10 个 SKU 返回 31 条报价（区间/交期/有效期/版本齐全），该批报价状态均为 `expired`，页面与报告按状态统计标注「有效 0 条」；
+  - 活动日历：`DRS-BK-M` 从 `/sales-policies?kind=promotion` 读到 2 个启用促销窗口（PR-1/PR-2，2026-09-01~09-30，v61）；无匹配促销的 SKU（如 `TEE-RD-XL`）返回 `empty` 并标注未剔除
 - 演示 SKU 勾稽：`daily_avg=4`、`target_qty=136`、`target_arrival_date=2026-04-20`、`net_gap=51`、`suggested_qty=72`、`cargo_value=2808.00`、`approval_route=auto`；库存事实 `on_hand=15 / fba=70 / reserved=90 / unavailable=114`（与 `docs/02_replenishment_decision_parameters.md` §三一致）
-- 冒烟：**26/26 PASSED**（认证 1 + 只读 GET 25；含 `ad-report` 裸调用 200）
-- 仅调用 `POST /api/auth-server/oauth/access-token` 与只读 GET；未调用任何采购写接口
+- 冒烟：**28/28 PASSED**（认证 1 + 只读 GET 27；含 `ad-report` 裸调用 200 与 `sales-policies` 冒烟默认 `kind=promotion`）
+- 仅调用 `POST /api/auth-server/oauth/access-token` 与只读 GET；未调用任何写接口
 
 ## Phase 2 规则与控制面要点
 
@@ -212,14 +224,15 @@ python scripts/smoke_erp.py --json-out output/phase1_smoke_erp_report.json
 
 ## 只读与口径纪律
 
-1. 严格参数白名单：未知参数本地直接拒绝，不发请求；`limit` 1–200（`supplier-quotes`、`inventory-aging`、`accounts-receivable`、`accounts-payable` 实测上限 100）、`offset >= 0`。
+1. 严格参数白名单：未知参数本地直接拒绝，不发请求；`limit` 1–200（`supplier-quotes`、`inventory-aging`、`accounts-receivable`、`accounts-payable`、`customer-voice`、`sales-policies` 实测上限 100）、`offset >= 0`。
 2. `ad-report` 无必填参数，不接受 `limit`；`metrics` 是展示型字符串，计算取 `ad-traffic._cents`；`sales-report` 的 metrics 同样仅作口径对照。
 3. 汇率证据 `evidence_status=missing` / `rate=null` → 缺汇率即停；不得用 `/exchange-rates` 回填历史订单。
 4. 金额统一 Decimal；零分母返回 `None`（null），不返回 0% 或无穷大；财务成本折算高精度累加后按分舍入（避免逐单先舍入与 ERP 报表出现 0.04 级偏差）。
 5. `inventory-aging` 的「待核对」/ `age_days=null` 标未知，不按 0 天计入滞销结论。
 6. 广告汇总先加金额再相除，禁止行均值；实测仅 7 天归因。
-7. 写侧：ERP 26 个已实测接口全部只读，`ERPAdapter` 与 `ERPClient` 均无写接口方法；审批通过后的 PO 写回按 ACC-015 使用本地打桩写入器（回执 `erp_written=False`、`mode=local_stub`），不伪装真实 ERP 写入；草稿/检查点/账本/策略版本/财务运行记录落盘 `data/state`，财务运行记录每条独立文件、永不覆盖。
-8. 财务对账：预期 = 订单 `economics.gross_cents`、实际 = 应收 `due_amount`（毛额对毛额），差异 = 预期 − 实际；退款单从主对账分流；缺 `economics` / 成本为 0 且毛额 > 0 不按 0；金额对平 ≠ 已收款；本模块不是银行到账核对，不写 ERP、不发起争议、不改账务。
+7. 写侧：**本期仍不启用**。OpenAPI v5.1.0 虽列出采购单/发票/报价/退货等写接口，但本项目只登记并调用只读 GET 契约，`ERPAdapter` 与 `ERPClient` 均无写接口方法；审批通过后的 PO 写回按 ACC-015 使用本地打桩写入器（回执 `erp_written=False`、`mode=local_stub`），不伪装真实 ERP 写入；草稿/检查点/账本/策略版本/财务运行记录落盘 `data/state`，财务运行记录每条独立文件、永不覆盖。
+8. 财务对账：预期 = 订单 `economics.gross_cents`、实际 = 应收 `due_amount`（毛额对毛额），差异 = 预期 − 实际；退款单从主对账分流；缺 `economics` / 成本为 0 且毛额 > 0 不按 0；金额对平 ≠ 已收款；商业发票逐单匹配仅作辅助佐证（`confirmed` 有效，`draft/void` 不计有效；发票一致 ≠ 已收款或平台已结算；未查到发票不据此认定违规；查询失败标待补证据），本模块不是银行到账核对，不写 ERP、不发起争议、不改账务。
+9. 只读补齐来源（`docs/ERP-OpenAPI.yaml` v5.1.0）：`customer-voice` 默认 `visibility=active`（不含 deleted）、无 keyword/sku 服务端筛选，按匹配 SKU 客户端过滤且有页数上限；`supplier-quotes` 保留原币种不换算、过期/停用报价保留列示并标状态；`sales-policies` 的 `kind` 必填（冒烟默认 `promotion`），仅取 `enabled` 且命中 SKU 的有效期窗口；`commercial-invoices` 按订单查询时 `source_resource` 固定取 `sales-orders`（不是 `purchase-orders`）。`/logistics-costs` 实测 HTTP 500，未接入。
 
 ## Phase 1 验收对照
 
@@ -229,7 +242,7 @@ python scripts/smoke_erp.py --json-out output/phase1_smoke_erp_report.json
 | ERP 客户端：token 刷新、Bearer、分页（上限 200）、白名单、条件下推、TLS、错误封套、重试 | 完成 |
 | 领域端口与金样仓储（Sales/Inventory/InTransit/Rule/Draft/Supplier/ERP/LLM 占位） | 完成 |
 | 一致性快照与缓存（ERP 查询 TTL + 选品 6h TTL） | 完成 |
-| 26 接口空参数/最小参数只读冒烟 | 26/26 通过 |
+| 28 接口空参数/最小参数只读冒烟 | 28/28 通过 |
 
 ## Phase 3 第一批：智能供应链 Agent（自动补货，FR-019 ~ FR-041）
 
@@ -253,14 +266,14 @@ python scripts/smoke_erp.py --json-out output/phase1_smoke_erp_report.json
 | 市场概览 | `analyze_market` | 搜索页解析结果总数（约数）+ 价格/评分/评论统计；品牌来自抽样商品详情页并标注样本量；无品牌字段仍标未知 |
 | 类目穿透 | `build_category_tree` | 仅使用商品详情页面包屑构造根→末级类目链（节点 ID/层级/BSR 观察值）；类目规模以搜索结果总数作代理并标注；已删除文档未要求的 Best Sellers 榜单抓取与 Top 商品输出（减少一次外网请求与硬编码 `pet-supplies` 兜底） |
 | 竞品分析 | `analyze_competitors` | 抽样商品详情：BSR、预估月销（15000/√BSR，启发式）、品牌/卖家、页面完整度（标题/五点/图片/视频/A+/价格，满分 100）；未抽样行页面完整度留空不评分（避免与详情 100 分口径混用） |
-| 评论分析 | `analyze_reviews` + `amazon_product.py` | 主商品星级分布（优先前端渲染数据，回退时校验 ASIN/评论数避免误用关联商品）；情感为星级代理；卖点/痛点/改进建议来自 Amazon「Customers say」摘要关键词匹配（词典已从宠物专用扩展为宠物+通用 3C/消费品）；**未抓取逐条评论**（需登录，不绕过） |
-| 关键词研究 | `analyze_keywords` + `amazon_autocomplete.py` | Amazon 联想词；竞争度按词数（>=5 低 / >=3 中 / 其余高）；搜索量与 CPC 为估算并逐项标注；联想词不可用时**显式降级**（不生成预设扩展词替代真实数据） |
-| 供应商寻源 | `analyze_suppliers` + `supplier_1688.py` | 1688 频道页报价/起订量/供应商/链接，排除滤芯等配件（保留含滤芯整机），按价格升序；支持报价/起订量过滤；店铺评分/营收/联系方式页面不返回则标 null |
+| 评论分析 | `analyze_reviews` + `amazon_product.py` + `amazon_reviews.py` | 优先尝试抓取公开逐条评论（星级/标题/正文/日期/已验证购买/有用票数；公开评论页被登录/风控拦截或验证码则不绕过并记录原因）；实际评论可用时情感按逐条评论星级、卖点/痛点/改进建议按评论文本词典匹配；未取得时回退抽样详情页星级分布（按评论数加权）+ Amazon「Customers say」摘要并显式标注「非逐条评论」与拦截原因 |
+| 关键词研究 | `analyze_keywords` + `amazon_autocomplete.py` | Amazon 联想词；竞争度按词数（>=5 低 / >=3 中 / 其余高）；搜索量与 CPC 为估算并逐项标注；联想词不可用时按 **FR-009 预设扩展词兜底**（`preset_keyword_suggestions`，来源/说明标注「非实时搜索建议」，置信度 Low，原诊断保留） |
+| 供应商寻源 | `analyze_suppliers` + `supplier_1688.py` | 1688 频道页报价/起订量/供应商/链接，排除滤芯等配件（保留含滤芯整机），按价格升序；支持报价/起订量过滤（意图路由自动解析「采购单价不超过 X 元人民币」「起订量不超过 N 件」）；店铺评分/营收/联系方式页面不返回则标 null；**Alibaba 国际站本期未接入并在数据/报告/页面明确标注** |
 | 参考参数回填 | `agents/product_research.py::suggest_reference_params` | 按关键词实时取 Amazon 搜索价格中位数作参考售价、1688 报价中位数 ÷ 7.1 作参考成本（不含头程/关税）；失败或无样本返回 None + 原因，不编造；成本低于售价 3% 时警示可能匹配到配件；1688 过滤通用配件（手机壳/膜/数据线等），搜配件本身时不排除 |
 | 价格解析修复 | `amazon_crawler.py` / `parse_price` | 优先取 `.a-offscreen` 完整价，修复 `.a-price-whole` 自带尾点导致 `$76..49` 被截断为 76 的精度问题；搜索页无卡片时重试一次并记录空壳页诊断 |
 | 利润规则表 | `compute_profit` | 默认售价 $29.99、成本 $8.50、佣金 15%（最低 $0.30）、FBA 按尺寸档位查表、仓储/头程/关税可配置；逐项标注规则表来源 |
-| 五维评分 | `score_product` + `derive_dimension_scores` | 30/15/25/20/10；供应链维度按 1688 报价可得性/候选数/起订量/与计划成本对比；缺失维度排除分母并标注覆盖度，不按 0 分计；输出 `action_label`（建议进入/谨慎评估/建议放弃） |
-| 缓存与报告 | `TTLCache` + `build_research_report` | 按「工具名+参数」缓存 6 小时并标记 `cached`；Markdown 报告含结论与证据表（来源/证据/置信度/更新时间）、**关键假设（利润测算）**与待补数据清单 |
+| 五维评分 | `score_product` / `build_score_stage` + `derive_dimension_scores` | 30/15/25/20/10；供应链维度按 1688 报价可得性/候选数/起订量/与计划成本对比；缺失维度排除分母并标注覆盖度，不按 0 分计；输出 `action_label`（建议进入/谨慎评估/建议放弃）、各维度得分理由 `dimension_reasons` 与 `decision_summary` |
+| 缓存与报告 | `TTLCache` + `build_research_report` | 按「工具名+参数」缓存 6 小时并标记 `cached`（含公开评论；失败不缓存）；Markdown 报告含执行摘要、市场概览、趋势分析、类目穿透、竞品分析、评论洞察、关键词策略、利润测算、供应商信息、综合评分与建议（含评分理由表）、结论与证据表（来源/证据/置信度/更新时间）、**关键假设（利润测算）**、待补数据清单与**下一步行动建议** |
 
 ### Phase 3 第四批：选品交互层补齐（FR-001 / FR-002 / FR-014 / FR-017 / FR-018）
 
@@ -279,24 +292,29 @@ python scripts/smoke_erp.py --json-out output/phase1_smoke_erp_report.json
 
 按业务说明对齐记录（2026-12-24 晚）：① 删除 Best Sellers 榜单抓取、`amazon_category.py`、`top_products`/`best_sellers_root_slug` 与页面榜单展示（文档类目穿透只需类目树/层级/BSR/规模描述）；② 删除关键词预设扩展词兜底，Autocomplete 失败改为显式降级空结构；③ 删除未使用的 `weight_kg` 假设与卡片残缺版页面完整度打分；④ 利润测算报告新增「关键假设」；⑤ 评论词典泛化到 3C/通用消费品；⑥ 主表单精简，高级采集/过滤参数收进折叠区。
 
+定稿说明（2026-12-26 选品页面与功能重建，按 `docs/00_跨境电商 Agent 平台需求规格说明书.md` §8.1 与 `docs/01_选品调研九步流程业务说明.md` 对齐）：① 保留双页签结构但重排为场景驱动，页面从 `streamlit_app.py` 拆出为 `interface/product_research_page.py`；② 修复自然语言问句关键词提取与附加参数：11 个模拟问题全部识别正确、关键词均抽为「宠物饮水机」（Q11 为 ASIN SKU），支持「采购成本 40 元人民币」按汇率折算 USD、「采购单价 ≤50 元人民币 / 起订量 ≤100 件」进入 1688 过滤、「排名前十」limit=10；③ 新增 `adapters/amazon_reviews.py` 尝试抓取公开逐条评论（被登录/风控拦截不绕过，显式回退摘要口径）；④ 关键词联想词不可用时按 FR-009 预设扩展词兜底并标 Low（覆盖此前 2026-12-24 的显式降级做法）；⑤ 综合评分新增各维度得分理由，报告补齐规格要求的全部章节与下一步行动建议；⑥ 新增通用问答「ASIN 与 SKU 区别」知识条目；⑦ 新增 `stream_run()` 阶段事件流。
+
+只读数据补齐记录（2026-12-26，依据 `docs/ERP-OpenAPI.yaml` v5.1.0，仅只读 GET）：① 契约新增 #27 `customer-voice`、#28 `sales-policies`，`commercial-invoices` 增加 `invoice_no / source_resource / source_id`；② 财务对账新增 `rules/invoice_matching.py` 逐单发票匹配（仅 confirmed 有效；draft/void/missing/查询失败分型；仅作发票佐证，不替代应收与收款核对），真实 2025-12 订单无发票记录按 `missing` 列示、2026-09 订单验证 matched/draft_only 正例；③ 选品新增 `adapters/erp_selection_data.py`：评论优先取 `customer-voice`（按 `/products?q=` 匹配 SKU 后客户端过滤，扫描有页数上限，无匹配回退公开评论/摘要），供应商阶段补充 `supplier-quotes`（原币种、交期、有效期、版本、状态统计）；④ 活动日历合并 ERP 促销窗口（`load_erp_promotion_calendar` / `combine_activity_calendars`），证据分别记录 local/erp 状态；⑤ 写侧仍未启用（OpenAPI 写接口未接入）；`/logistics-costs` 实测 HTTP 500 未接入。
+
 真实外网冒烟（2026-12-24，最终代码实跑）：`pet water fountain` @ US，9 步全部 `ok`（整步降级 0，耗时约 81s）：搜索结果总数约 8,000、详情抽样 3 个 ASIN；类目路径 `Pet Supplies › Cats › Feeding & Watering Supplies › Fountains`，BSR 观察值 `#92 in Pet Supplies`；竞品详情覆盖 3/10、Listing 完整度均值 90.00；评论星级分布（评论数加权）`5星 71.64%`、正面代理 `80.36%`，好评点 7 / 痛点 2；关键词 12 个（核心 1 / 长尾 11 / 低竞争 4）；1688 候选 10 家、报价 ¥7~¥999、中位价 ¥47.00；综合评分 `69.25 / B / go`，五维全覆盖。缓存命中后二次运行 0.0s。
 
 ## 已知限制与下一步
 
 - 自动补货在真实 ERP 下以 `/sales-orders` 30 天窗口下推聚合销量；`/shipments` 无 SKU 过滤与 SKU 粒度数量，默认保守不抵扣（可在 `build_erp_inputs(include_shipments=True)` 显式开启扫描）。当前 ERP 历史日期无有效报价时会诚实停止于 `no_compliant_supplier`。
-- 选品分析：评论洞察来自 Amazon「Customers say」摘要（非逐条评论；逐条评论页需登录，未绕过）；搜索量/建议 CPC/预估月销为启发式估算；类目规模为搜索结果总数代理；1688 频道页不返回店铺评分/营收/联系方式（null）；1688 主搜索页有风控，改用公开频道页，关键词需 GBK 可编码；关键词依赖 Amazon Autocomplete，失败时该步显式降级不编造；FBA 费用为内置可配置规则表而非实时平台费率。
-- 选品交互层已补齐 FR-001/002/014/017：11 类意图规则识别 + LLM 辅助（仅歧义问句）、单工具共用 6h 缓存、通用问答（LLM 可用时调用，否则内置知识库降级并标注来源）、CLI（/help /tools /clear /cache /history /exit）、Web 智能助手与图表/实时阶段进度；未实现逐 token 的 `stream_run()` 流式输出（Web 以阶段事件占位表实时刷新，非 token 级流式）。
+- 选品分析：评论分析优先尝试抓取公开逐条评论，公开评论页在真实网络环境常被重定向到登录/风控守卫页或验证码，平台不绕过并显式回退为抽样商品详情页星级分布（评论数加权）+ Amazon「Customers say」摘要口径（标注「非逐条评论」与拦截原因）；搜索量/建议 CPC/预估月销为启发式估算；类目规模为搜索结果总数代理；1688 频道页不返回店铺评分/营收/联系方式（null）；1688 主搜索页有风控，改用公开频道页，关键词需 GBK 可编码；关键词依赖 Amazon Autocomplete，不可用时按 FR-009 预设扩展词兜底并标 Low（非实时搜索建议）；FBA 费用为内置可配置规则表而非实时平台费率。
+- 选品交互层已补齐 FR-001/002/014/017：11 类意图规则识别 + LLM 辅助（仅歧义问句）、单工具共用 6h 缓存、通用问答（LLM 可用时调用，否则内置知识库降级并标注来源）、CLI（/help /tools /clear /cache /history /exit）、Web 智能助手与图表/实时阶段进度；`stream_run()` 已实现阶段事件级流式（逐阶段事件刷新步骤条），未实现逐 token 输出。
 - 供应商寻源仅接入 1688 频道页；FR-011 提到的 Alibaba 平台未接入（未绕过其反爬/登录）；1688 数据只读公开频道页，字段缺失标 null。
 - LLM 适配器（OpenAI 兼容 + Anthropic）已实现；本轮以本地 `.env` 的 OpenAI 兼容端点真实调用验证了通用问答路径（回答来源标注 LLM），Anthropic 与意图分类 LLM 路径仅经离线夹具验证；真实 LLM 可用时个别问句分类以 LLM 结果为准，解析失败会回退规则。
 - 低样本默认阈值 50 件为可配置保护值（规格未给固定数值）；引用核验基于确定性表述规则（可申请/已批准/已退款/保证到账），不替代语义模型。
 - LLM 未配置或调用失败时问答显式降级为内置知识库并标注来源；LLM 不参与任何确定性数值计算（补货/利润/评分等仍由规则引擎计算）。
 - 金样仓储仅含少量示例数据；账本/草稿/检查点/策略版本注册表/跨 Agent 运行索引持久化到 `data/state`（JSON/JSONL，`APP_STATE_DIR` 可覆盖，重启后审批、续跑、策略版本激活态与工作台运行历史可恢复）；选品缓存仍为进程内状态。
 - Phase 4 工作台已实现：工作台首页、统一审批中心、全局审计与导出中心；运行索引只保存摘要（不改写各 Agent 原始记录）；审批中心复用既有 RBAC 与审批状态机，未放松任何权限边界。多会话共享同一本地 `data/state` 目录，未做账号体系（规格 V1 明确不含）。
-- 采购单 PO 与写回（FR-027/028/029/034/035/037）已实现：PO 状态 pending_approval/confirmed/rejected/failed、审批引用、同幂等键只分配一次 PO 号、失败短路 FAILED、resume 写回并调用审批单 EXECUTED、到货跟踪按检查日期与只读 `/purchase-orders` 实绩确认。**真实 ERP 写入未实现**：ERP 未提供采购写接口（26 接口均只读），写回为本地打桩（`erp_written=False`），PO 不落 ERP；后续具备写接口时实现同一 `PurchaseOrderWriter.write()` 协议注入即可切换。
-- 活动峰值剔除（FR-019）数据源为本地活动日历 `data/activities/promotions.json`（默认空日历 → 未剔除并显式标注）；不从销量反推活动窗口；疑似促销峰值若未被活动日历覆盖，仅在证据中计数提示、不自动剔除。真实 ERP `/sales-orders` 无结构化活动标记字段，活动窗口需运营维护到活动日历。
+- 采购单 PO 与写回（FR-027/028/029/034/035/037）已实现：PO 状态 pending_approval/confirmed/rejected/failed、审批引用、同幂等键只分配一次 PO 号、失败短路 FAILED、resume 写回并调用审批单 EXECUTED、到货跟踪按检查日期与只读 `/purchase-orders` 实绩确认。**真实 ERP 写入未实现**：`docs/ERP-OpenAPI.yaml` v5.1.0 已列出采购/发票/报价等写接口，但本期范围明确只做只读补齐、不启用写侧，`ERPAdapter`/`ERPClient` 未实现写方法；写回仍为本地打桩（`erp_written=False`），PO 不落 ERP；后续需要时实现同一 `PurchaseOrderWriter.write()` 协议即可切换。
+- 活动峰值剔除（FR-019）数据源为本地活动日历 `data/activities/promotions.json` + ERP `/sales-policies?kind=promotion` 促销窗口（按 `eligible_skus` 与 `valid_from/valid_to`，仅 enabled；与本地窗口去重合并，证据分别记录 local/erp 状态）；两者均无窗口 → 未剔除并显式标注；不从销量反推活动窗口；疑似促销峰值若未被活动日历覆盖，仅在证据中计数提示、不自动剔除。
+- 只读补齐边界：ERP `customer-voice` 无 keyword/sku 筛选参数，选品侧先按 `/products?q=` 匹配 SKU 再客户端过滤（扫描页数上限默认 20 页×100 条，仅查询前 5 个匹配 SKU 的报价，截断显式记录）；ERP 数据集为服装类合成数据（`/data-contract` 标 `kind=synthetic`），宠物等关键词匹配不到商品时不发评论扫描、直接回退公开评论/摘要口径；`supplier-quotes` 报价按状态注明（该批针织半身裙报价均为 `expired`）；`/logistics-costs` 实测 500 未接入；未调用任何 ERP 写接口。
 - `/inventory-aging` 实测服务端 `limit` 上限 100（`limit=200` 返回 400 分页参数越界），库存优化按 `offset` 翻页（最多 20 页）并记录截断；真实 `/inventory` 行不含 `defective/unavailable_other`，不可用库存标「未知」并提示读 `/stock/balances`，不按 0 处理。
 - 库存优化/销量预测的建议与疑似异常（断货/促销峰值）均为确定性提示，需人工核实，不构成事实结论。
-- 财务对账 Agent 已实现 FR-042 ~ FR-056 的确定性规则/对账/解释/护栏/回刷，但：只读分析，不写 ERP、不发起费用争议、不改账务、不改退款；对账只核对订单 `gross_cents` 与应收 `due_amount`（非银行到账核对，金额对平 ≠ 已收款）；应收接口无期间字段（周期按订单归属月归属，无法独立验证跨期）；应收/应付列表不做全量扫描（`limit` 上限 100，逐单查询；「有结算无预期」在真实模式下依赖额外单号，演示金样覆盖）；`economics` 为订单级快照（含其他 SKU 的订单按整单计入并在证据标注，未按 SKU 拆分）；商业发票仅按状态汇总（不可按订单号筛选），广告费未按店铺级扣减（单 SKU 标未分摊），头程与管理费未知；退款单成本回转需检验/库存处置证据，不自动冲回。
+- 财务对账 Agent 已实现 FR-042 ~ FR-056 的确定性规则/对账/解释/护栏/回刷，但：只读分析，不写 ERP、不发起费用争议、不改账务、不改退款；对账只核对订单 `gross_cents` 与应收 `due_amount`（非银行到账核对，金额对平 ≠ 已收款）；应收接口无期间字段（周期按订单归属月归属，无法独立验证跨期）；应收/应付列表不做全量扫描（`limit` 上限 100，逐单查询；「有结算无预期」在真实模式下依赖额外单号，演示金样覆盖）；`economics` 为订单级快照（含其他 SKU 的订单按整单计入并在证据标注，未按 SKU 拆分）；商业发票已支持按订单 ID 逐单匹配（`source_resource=sales-orders + source_id`；仅 confirmed 有效，draft/void 不计有效，缺发票不认定违规；历史 2025-12 订单无发票记录，2026-09 订单有正例）；广告费未按店铺级扣减（单 SKU 标未分摊），头程与管理费未知；退款单成本回转需检验/库存处置证据，不自动冲回。
 - 范围决策：广告经营 Agent、智能售后客服 Agent 不再实现页面与编排（规则层通用模块保留用于金样自检）。
 - Git 已初始化并推送至 `https://github.com/Li-zero123/cross-commerce.git`；GitHub Actions 离线 CI 已配置（`.github/workflows/ci.yml`：pytest + 金样自检）。
-- 可选遗留（不阻塞验收）：选品 Alibaba 平台源、token 级 `stream_run()` 流式输出、真实 ERP 采购写回（现无写接口，本地打桩）、财务逐单发票匹配（接口限制）与银行到账核对（无数据源）。
+- 可选遗留（不阻塞验收）：选品 Alibaba 平台源（页面/报告已标注未接入；ERP customer-voice 仅覆盖 ERP 商品主数据匹配到的 SKU）、token 级流式输出、真实 ERP 写入（OpenAPI 已列写接口但本期不启用，仍本地打桩）、银行到账核对（无数据源）；`/logistics-costs` 接口异常待服务端修复。

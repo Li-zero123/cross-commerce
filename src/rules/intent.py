@@ -40,11 +40,11 @@ INTENT_DESCRIPTIONS: dict[str, str] = {
     "trend": "趋势方向/增长率/峰值月份（Google Trends 相对热度）",
     "category": "类目路径、BSR 基准与类目规模代理（商品详情页面包屑）",
     "competitor": "竞品价格/评分/评论数/BSR/预估月销/Listing 页面完整度评分",
-    "review": "平均评分、星级分布、情感代理比例、卖点/痛点/改进建议（Customers say 摘要）",
-    "keyword": "关键词扩展、核心/长尾/低竞争分组、竞争度与 CPC 估算（Amazon Autocomplete）",
+    "review": "平均评分、星级分布；尝试抓取公开逐条评论做情感/卖点/痛点/改进建议，未取得时回退摘要口径",
+    "keyword": "关键词扩展、核心/长尾/低竞争分组、竞争度与 CPC 估算（Amazon Autocomplete；不可用时预设扩展词兜底并标 Low）",
     "profit": "佣金/FBA 配送费/仓储/头程/关税、净利润与利润率（内置规则表）",
-    "supplier": "1688 频道页报价、起订量、候选清单与报价区间",
-    "score": "五维加权（30/15/25/20/10）综合评分、等级 A-D 与行动建议",
+    "supplier": "1688 频道页报价、起订量、候选清单与报价区间（Alibaba 平台本期未接入）",
+    "score": "五维加权（30/15/25/20/10）综合评分、等级 A-D、行动建议与各维度评分理由",
     "qna": "通用选品问答（LLM 可用时由 LLM 回答，否则使用内置知识库降级，不编造数据）",
 }
 INTENT_EXAMPLES: dict[str, str] = {
@@ -60,6 +60,64 @@ INTENT_EXAMPLES: dict[str, str] = {
     "score": "综合评分 pet water fountain",
     "qna": "亚马逊选品需要注意什么？",
 }
+# 01_选品调研九步流程业务说明.md「11 个选品调研模拟问题」：页面示例与意图冒烟测试共用
+SIMULATED_QUESTIONS: tuple[dict[str, str], ...] = (
+    {
+        "index": "1", "intent": "full_pipeline", "label": "完整调研",
+        "question": "我想在亚马逊美国站卖宠物饮水机，请做一次完整的选品调研，看看还有没有市场机会，值不值得做？",
+        "purpose": "决定是否进入打样阶段",
+    },
+    {
+        "index": "2", "intent": "market_overview", "label": "市场概览",
+        "question": "亚马逊美国站宠物饮水机的市场规模有多大？月销量和平均售价是多少？",
+        "purpose": "估计市场容量和可接受的售价",
+    },
+    {
+        "index": "3", "intent": "trend", "label": "趋势分析",
+        "question": "亚马逊美国站宠物饮水机过去 12 个月的销量趋势如何？有没有明显的淡旺季？",
+        "purpose": "安排试销和备货时间",
+    },
+    {
+        "index": "4", "intent": "competitor", "label": "竞品分析",
+        "question": "亚马逊美国站宠物饮水机有哪些主要竞品？排名前十的竞品分别卖多少钱？",
+        "purpose": "确定对标产品和定价区间",
+    },
+    {
+        "index": "5", "intent": "profit", "label": "利润测算",
+        "question": "宠物饮水机采购成本为 40 元人民币，在亚马逊美国站售价 29.99 美元，扣除佣金、物流和 FBA 费用后，净利润是多少？",
+        "purpose": "判断售价能否覆盖成本并达到利润目标",
+    },
+    {
+        "index": "6", "intent": "keyword", "label": "关键词研究",
+        "question": "亚马逊美国站宠物饮水机有哪些高搜索量、低竞争度的关键词和长尾搜索词？",
+        "purpose": "筛选商品标题和广告用词",
+    },
+    {
+        "index": "7", "intent": "review", "label": "评论分析",
+        "question": "亚马逊美国站宠物饮水机的差评主要集中在哪些方面？消费者有哪些尚未解决的痛点？",
+        "purpose": "把高频差评转成样品验收项目",
+    },
+    {
+        "index": "8", "intent": "supplier", "label": "供应商寻源",
+        "question": "帮我在 1688 上寻找适合亚马逊美国站的宠物饮水机供应商，采购单价不超过 50 元人民币，起订量不超过 100 件。",
+        "purpose": "筛选符合预算和试单数量的供应商",
+    },
+    {
+        "index": "9", "intent": "category", "label": "类目穿透",
+        "question": "亚马逊美国站宠物饮水机属于哪个类目？请列出从一级类目到末级子类目的完整结构。",
+        "purpose": "确定上架类目和竞品范围",
+    },
+    {
+        "index": "10", "intent": "score", "label": "综合评分",
+        "question": "请给亚马逊美国站的宠物饮水机做一个选品综合评分，满分 100 分，并说明各项得分理由。",
+        "purpose": "比较候选商品并找出需要复核的低分项",
+    },
+    {
+        "index": "11", "intent": "qna", "label": "通用问答",
+        "question": "亚马逊的 ASIN 和 SKU 有什么区别？请举例说明。",
+        "purpose": "区分平台商品标识和商家库存编码",
+    },
+)
 SUPPORTED_MARKETPLACES: tuple[str, ...] = ("US", "UK", "DE", "JP", "CA")
 DEFAULT_MARKETPLACE = "US"
 
@@ -142,10 +200,27 @@ _ZH_NOISE = sorted(
         "如何", "什么", "是否", "适合", "谢谢", "你好", "了解", "显示", "展示", "计算", "查",
         "怎么做", "需要注意", "注意", "有哪些", "哪些", "可以", "需要", "做",
         "的", "在", "和", "与", "及", "以及", "吗", "呢", "啊", "吧", "了",
+        # 11 个模拟问题中的自然语言修饰（只去修饰词，不伤及商品名）
+        "我想", "请给", "请做", "做一个", "做一次", "看看", "还有没有", "有没有", "值不值得做",
+        "值不值得", "值得做", "市场机会", "机会", "市场规模", "规模", "有多大", "多大", "多大的",
+        "月销量", "销量", "平均售价", "销量趋势", "淡旺季", "明显", "主要", "排名前十", "排名前",
+        "前十", "分别", "卖多少钱", "多少钱", "高搜索量", "低竞争度", "低竞争", "长尾搜索词",
+        "长尾词", "长尾", "差评", "主要集中在", "集中", "哪些方面", "方面", "消费者", "尚未解决",
+        "尚未", "解决", "痛点", "属于", "哪个", "一级", "末级", "子类目", "完整结构", "结构",
+        "满分", "并说明", "各项", "得分", "理由", "说明", "给", "寻找", "上寻找", "采购单价",
+        "起订量", "采购", "元人民币", "人民币", "美元", "美金", "扣除", "佣金", "物流", "费用",
+        "净利润", "净利", "是多少", "卖", "举例说明", "举例", "介绍", "区别", "有什么", "有哪些",
+        "主要集中", "在哪些", "我们", "你们", "他们", "请问", "帮我找", "找", "1688", "阿里巴巴", "Alibaba",
     },
     key=len,
     reverse=True,
 )
+# 清洗后孤立的虚词 token（空格分隔时整词剔除，避免误伤商品名中的字）
+_ZH_PARTICLES = {
+    "在", "上", "的", "了", "和", "与", "及", "等", "中", "里", "到", "把", "给", "请", "我", "你",
+    "他", "它", "想", "要", "卖", "做", "为", "是", "有", "无", "不", "很", "都", "也", "就", "还",
+    "再", "才", "只", "被", "让", "用", "对", "从", "向", "跟", "比", "或", "而", "但", "这个", "那个",
+}
 _EN_NOISE_RE = re.compile(
     r"\b(?:a|an|the|for|of|on|in|at|to|and|with|about|me|please|show|check|find|list|give|"
     r"full|pipeline|research|analyze|analyse|analysis|report|data|"
@@ -165,6 +240,7 @@ def _detect_marketplace(text: str, default_marketplace: str) -> tuple[str, bool]
 
 
 def _extract_additional_params(text: str) -> dict[str, Any]:
+    """从自然语言抽取附加参数（价格/成本及币种/目标利润率/时间范围/数量/1688 预算与起订量）。"""
     params: dict[str, Any] = {}
     low = text.lower()
     if re.search(r"5\s*(?:年|y\b)|过去\s*5\s*年|五年", low):
@@ -176,25 +252,91 @@ def _extract_additional_params(text: str) -> dict[str, Any]:
     elif re.search(r"过去\s*12\s*个?月|近\s*12\s*个?月|12\s*(?:个月|m\b)|一年|1\s*年", low):
         params["timeframe"] = "12m"
 
+    # 售价（Amazon 站内按 USD 计）
     price = re.search(
-        r"(?:售价|价格|定价|卖价|卖|price)\s*(?:为|是|=|:|：)?\s*\$?\s*(\d+(?:\.\d+)?)", text, re.IGNORECASE
+        r"(?:售价|价格|定价|卖价|卖|price)\s*(?:为|是|=|:|：)?\s*(?:USD|US\$|\$)?\s*(\d+(?:\.\d+)?)\s*(?:美元|美金|USD|\$)?",
+        text, re.IGNORECASE,
     )
     if price:
         params["price_usd"] = price.group(1)
+    # 成本：区分人民币（unit_cost_cny）与美元（unit_cost_usd）
     cost = re.search(
-        r"(?:成本价|成本|采购价|进价|cost)\s*(?:为|是|=|:|：)?\s*\$?\s*(\d+(?:\.\d+)?)", text, re.IGNORECASE
+        r"(?:采购成本|成本价|成本|采购价|进价|cost)\s*(?:为|是|=|:|：)?\s*(?:(人民币|CNY|RMB|¥|￥|\$|USD)\s*)?"
+        r"(\d+(?:\.\d+)?)\s*(元人民币|人民币|元|块|CNY|RMB|美元|美金|USD|\$)?",
+        text, re.IGNORECASE,
     )
     if cost:
-        params["unit_cost_usd"] = cost.group(1)
+        unit = (cost.group(3) or cost.group(1) or "").strip().lower()
+        if unit in {"元人民币", "人民币", "元", "块", "cny", "rmb", "¥", "￥"}:
+            params["unit_cost_cny"] = cost.group(2)
+        else:
+            params["unit_cost_usd"] = cost.group(2)
     margin = re.search(
-        r"(?:目标利润率|目标毛利|利润率|margin)\s*(?:为|是|=|:|：)?\s*(\d+(?:\.\d+)?)\s*%?", text, re.IGNORECASE
+        r"(?:目标利润率|目标毛利|利润率|margin)\s*(?:为|是|=|:|：)?\s*(\d+(?:\.\d+)?)\s*[%％]?", text, re.IGNORECASE
     )
     if margin:
         params["target_margin_pct"] = margin.group(1)
-    limit = re.search(r"(?:采集|取|前|top)\s*(\d+)\s*(?:条|个|件)?", text, re.IGNORECASE)
+    # 1688 / 供应商预算与起订量（FR-011）
+    sup_price = re.search(
+        r"(?:采购单价|采购价|报价上限|单价|批发价)\s*(?:不超过|不高于|不能超过|最高|最多|≤|<=|在)?\s*"
+        r"(?:人民币|CNY|RMB|¥|￥)?\s*(\d+(?:\.\d+)?)\s*(?:元人民币|人民币|元|块|CNY)?",
+        text, re.IGNORECASE,
+    )
+    if sup_price:
+        params["supplier_max_price_cny"] = sup_price.group(1)
+    moq = re.search(
+        r"(?:最大起订量|起订量|moq)\s*(?:不超过|不高于|不能超过|最高|最多|≤|<=|在)?\s*(\d+)\s*(?:件|个|pcs)?",
+        text, re.IGNORECASE,
+    )
+    if moq:
+        params["supplier_max_moq"] = int(moq.group(1))
+    limit = re.search(r"(?:采集|取|前|top)\s*(\d+)\s*(?:条|个|件|名|款)?", text, re.IGNORECASE)
     if limit:
         params["limit"] = int(limit.group(1))
+    elif re.search(r"前十|前\s*10\s*(?:名|个|款)?", text):
+        params["limit"] = 10
     return params
+
+
+# 参数/修饰片段（从关键词中剔除）：与 _extract_additional_params 口径保持一致
+_PARAM_SPAN_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:采购成本|成本价|成本|采购价|进价|cost|售价|价格|定价|卖价|卖|price|目标利润率|目标毛利|利润率|margin)"
+        r"\s*(?:为|是|=|:|：)?\s*(?:(?:人民币|CNY|RMB|¥|￥|\$|USD)\s*)?\d+(?:\.\d+)?\s*"
+        r"(?:元人民币|人民币|元|块|CNY|RMB|美元|美金|USD|%|％|\$)?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:采购单价|采购价|报价上限|单价|批发价)\s*(?:不超过|不高于|不能超过|最高|最多|≤|<=|在)?\s*"
+        r"(?:人民币|CNY|RMB|¥|￥)?\s*\d+(?:\.\d+)?\s*(?:元人民币|人民币|元|块|CNY)?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:最大起订量|起订量|moq)\s*(?:不超过|不高于|不能超过|最高|最多|≤|<=|在)?\s*\d+\s*(?:件|个|pcs)?",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?:过去|近)?\s*\d+\s*(?:个月|年|m\b|y\b)|半年|一年|五年", re.IGNORECASE),
+    re.compile(r"(?:采集|取|排名前|前|top)\s*(?:\d+|十)\s*(?:条|个|件|名|款)?", re.IGNORECASE),
+    re.compile(r"(?:满分|得分)?\s*\d+\s*(?:分(?:制)?|[%％])"),
+    re.compile(r"\$?\s*\d+(?:\.\d+)?\s*(?:美元|美金|USD|元人民币|人民币|元|CNY|RMB)", re.IGNORECASE),
+)
+
+
+def _clean_keyword_fragment(fragment: str) -> str:
+    cleaned = fragment
+    for pattern in _PARAM_SPAN_RES:
+        cleaned = pattern.sub(" ", cleaned)
+    for _code, pattern in _MARKETPLACE_PATTERNS:
+        cleaned = pattern.sub(" ", cleaned)
+    cleaned = re.sub(r"amazon\.(?:com|co\.uk|de|co\.jp|ca)", " ", cleaned, flags=re.IGNORECASE)
+    for word in _ZH_NOISE:
+        cleaned = cleaned.replace(word, " ")
+    cleaned = _EN_NOISE_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"[^\w\u4e00-\u9fff\s\-&]", " ", cleaned)
+    tokens = [t for t in cleaned.split() if t and t not in _ZH_PARTICLES]
+    cleaned = " ".join(tokens)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -&")
+    return cleaned
 
 
 def _extract_keyword(raw: str, text: str, marketplace_explicit: bool) -> str:
@@ -203,25 +345,13 @@ def _extract_keyword(raw: str, text: str, marketplace_explicit: bool) -> str:
         candidate = quoted.group(1).strip()
         if candidate:
             return candidate
-    cleaned = text
-    # 去掉附加参数片段（价格/成本/利润率/时间范围/条数/站点），避免混入关键词
-    cleaned = re.sub(
-        r"(?:售价|价格|定价|卖价|卖|price|成本价|成本|采购价|进价|cost|目标利润率|目标毛利|利润率|margin)"
-        r"\s*(?:为|是|=|:|：)?\s*\$?\s*\d+(?:\.\d+)?\s*%?",
-        " ", cleaned, flags=re.IGNORECASE,
-    )
-    cleaned = re.sub(r"(?:过去|近)?\s*\d+\s*(?:个月|年|m\b|y\b)|半年|一年", " ", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"(?:采集|取|前|top)\s*\d+\s*(?:条|个|件)?", " ", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\$?\s*\d+(?:\.\d+)?\s*%", " ", cleaned)
-    for code, pattern in _MARKETPLACE_PATTERNS:
-        cleaned = pattern.sub(" ", cleaned)
-    cleaned = re.sub(r"amazon\.(?:com|co\.uk|de|co\.jp|ca)", " ", cleaned, flags=re.IGNORECASE)
-    for word in _ZH_NOISE:
-        cleaned = cleaned.replace(word, " ")
-    cleaned = _EN_NOISE_RE.sub(" ", cleaned)
-    # 去掉标点符号与多余空白（保留字母/数字/汉字/连字符/&）
-    cleaned = re.sub(r"[^\w\u4e00-\u9fff\s\-&]", " ", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -&")
+    # 按句读切分，取第一个清洗后仍非空的从句（避免问句尾部/后半句污染商品关键词）
+    clauses = [c for c in re.split(r"[，。！？；;!?\n：:]+", text) if c.strip()]
+    for clause in clauses:
+        cleaned = _clean_keyword_fragment(clause)
+        if cleaned:
+            return cleaned
+    cleaned = _clean_keyword_fragment(text)
     if cleaned:
         return cleaned
     return raw.strip()

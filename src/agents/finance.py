@@ -33,6 +33,11 @@ from src.rules.finance_profit import (
     sensitivity_from_summary,
     summarize_profit,
 )
+from src.rules.invoice_matching import (
+    INVOICE_CHECK_LABELS,
+    InvoiceCheckRow,
+    invoice_status_counts,
+)
 from src.rules.settlement_recon import SettlementReconResult, reconcile_settlement
 
 LLM_SYSTEM_PROMPT = (
@@ -85,6 +90,10 @@ def order_status_label(status: str) -> str:
 
 def refund_check_label(status: str) -> str:
     return _REFUND_CHECK_LABELS.get(status, status)
+
+
+def invoice_check_label(status: str) -> str:
+    return INVOICE_CHECK_LABELS.get(status, status)
 
 
 def _amount(value: Any, *, unknown: str = "未知") -> str:
@@ -246,6 +255,17 @@ def build_recon_explanation(
         )
     if result.unpriced:
         lines.append(f"- 缺经济快照 {len(result.unpriced)} 单：未计算预期（不以订单 amount 代替 gross_cents），见待补明细。")
+    if result.invoice_checks:
+        inv_counts = invoice_status_counts(result.invoice_checks)
+        detail = "；".join(
+            f"{invoice_check_label(k)} {inv_counts[k]} 单"
+            for k in sorted(inv_counts, key=lambda x: (-inv_counts[x], x))
+        )
+        lines.append(
+            f"- 商业发票逐单匹配：{len(result.invoice_checks)} 单（{detail}）；"
+            "仅 confirmed 发票为有效佐证，draft/void 不计有效；发票一致不等于已收款或平台已结算，"
+            "发票未登记也不据此认定违规。"
+        )
 
     lines.append("【边界与下一步取证（FR-051 / 055 / 056）】")
     lines.append("- 本对账只核对订单金额与应收记录，不是银行到账核对；金额对平不等于客户已付款、平台已完成结算或资金已到账。")
@@ -391,6 +411,8 @@ _RECON_METRICS: tuple[tuple[str, str], ...] = (
     ("退款单分流", "refund_orders"),
     ("缺经济快照订单", "unpriced_orders"),
     ("涉核金额(按币种)", "exposure"),
+    ("发票一致", "invoice_matched"),
+    ("发票待核对", "invoice_issues"),
 )
 
 
@@ -678,6 +700,8 @@ class FinanceAgent:
             extra_receivables=inputs.extra_receivables,
             receivable_errors=inputs.receivable_errors,
             returns_by_order_id=inputs.returns_by_order_id,
+            invoices_by_order_id=inputs.invoices_by_order_id,
+            invoice_errors=inputs.invoice_errors,
         )
         meta_text = _meta_text(inputs)
         explanation = build_recon_explanation(result=result, meta_text=meta_text, evidence=inputs.evidence)
@@ -697,9 +721,14 @@ class FinanceAgent:
             "unpriced_orders": result.unpriced_orders,
             "exposure_by_currency": {k: str(v) for k, v in result.exposure_by_currency.items()},
             "evidence_status_counts": dict(result.evidence_status_counts),
+            "invoice_checks": len(result.invoice_checks),
+            "invoice_status_counts": invoice_status_counts(result.invoice_checks),
             "exchange_rates_config": inputs.exchange_rates_config,
         }
         refund_counts = Counter(r.check_status for r in result.refund_checks)
+        invoice_counts = invoice_status_counts(result.invoice_checks)
+        invoice_matched = invoice_counts.get("matched", 0)
+        invoice_issues = len(result.invoice_checks) - invoice_matched
         run_id = _new_run_id("R", observed)
         snapshot_summary: dict[str, Any] = {
             "total_orders": result.total_orders,
@@ -718,6 +747,8 @@ class FinanceAgent:
             "refund_pending": refund_counts.get("pending_evidence", 0),
             "unpriced_orders": result.unpriced_orders,
             "exposure": {k: str(v) for k, v in result.exposure_by_currency.items()},
+            "invoice_matched": invoice_matched,
+            "invoice_issues": invoice_issues,
         }
         snapshot: dict[str, Any] = {
             "run_id": run_id,
@@ -734,7 +765,8 @@ class FinanceAgent:
             "summary_text": (
                 f"{_meta_text(inputs)}：对平 {result.amount_matched} 单，差异 {len(result.differences)} 单，"
                 f"有预期无结算 {len(result.unmatched_expected)} 单，有结算无预期 {len(result.unmatched_actual)} 单，"
-                f"一单多条 {len(result.row_inflated)} 单，退款单分流 {result.refund_orders} 单"
+                f"一单多条 {len(result.row_inflated)} 单，退款单分流 {result.refund_orders} 单，"
+                f"发票一致 {invoice_matched} 单 / 待核对 {invoice_issues} 单"
             ),
         }
         previous = self._find_previous("recon", inputs.params_key)
@@ -774,6 +806,7 @@ __all__ = [
     "profit_facts_summary",
     "recon_facts_summary",
     "refund_check_label",
+    "invoice_check_label",
     "CALIBER_VERSION",
     "CALIBER_DEFINITIONS",
 ]

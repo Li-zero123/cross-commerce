@@ -55,6 +55,40 @@ FBA_FEE_BY_TIER = {
 }
 # 关键词竞争度：按词数启发式（FR-009：>=5 低竞争，>=3 中等，其余高竞争）
 KEYWORD_COMPETITION_CPC_USD = {"low": "0.50", "medium": "0.80", "high": "1.20"}
+# FR-009：建议词不可获取时的预设扩展词兜底（明确标注为非实时搜索建议）
+PRESET_KEYWORD_SUFFIXES_EN: tuple[str, ...] = (
+    "filter", "stainless steel", "quiet", "for cats", "replacement",
+    "large capacity", "automatic", "portable", "for dogs", "with led",
+)
+PRESET_KEYWORD_SUFFIXES_ZH: tuple[str, ...] = (
+    "过滤器", "静音", "不锈钢", "自动循环", "大容量",
+    "猫咪", "狗狗", "便携", "无线", "智能",
+)
+
+
+def preset_keyword_suggestions(seed_keyword: str, max_keywords: int = 20) -> list[str]:
+    """FR-009 兜底：Amazon 联想词不可用时按种子词生成预设扩展词（非实时数据，调用方须标注）。"""
+    seed = " ".join(str(seed_keyword or "").split())
+    if not seed or max_keywords <= 0:
+        return []
+    zh = bool(re.search(r"[\u4e00-\u9fff]", seed))
+    suffixes = PRESET_KEYWORD_SUFFIXES_ZH if zh else PRESET_KEYWORD_SUFFIXES_EN
+    out: list[str] = [seed]
+    seen = {seed.lower()}
+    for suffix in suffixes:
+        if suffix.lower() in seed.lower():
+            continue
+        candidate = f"{seed} {suffix}"
+        key = candidate.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(candidate)
+        if len(out) >= max_keywords:
+            break
+    return out
+
+
 # 评论摘要（Amazon「Customers say」）关键词词典：用于提取高频卖点/痛点并映射改进建议
 REVIEW_PROS_LEXICON: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("运行安静", ("super quiet", "quiet", "silent", "low noise")),
@@ -477,20 +511,159 @@ def _extract_review_aspects(summaries: Sequence[tuple[str, str]]) -> tuple[list[
     return pros, pains, improvements
 
 
+def _normalize_collected_reviews(reviews: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for raw in reviews or []:
+        if not isinstance(raw, Mapping):
+            continue
+        rating = parse_rating(raw.get("rating"))
+        title = str(raw.get("title") or "").strip()
+        body = str(raw.get("text") or raw.get("body") or "").strip()
+        full_text = " ".join(x for x in (title, body) if x)
+        if not full_text and rating is None:
+            continue
+        item = {
+            "asin": str(raw.get("asin") or ""),
+            "rating": rating,
+            "title": title[:200],
+            "text": body[:800],
+            "date": raw.get("date"),
+            "verified": raw.get("verified"),
+            "helpful": raw.get("helpful"),
+            "full_text": full_text[:1000],
+        }
+        for extra_key in ("sku", "platform", "store_name", "review_id", "visibility"):
+            value = raw.get(extra_key)
+            if value not in (None, ""):
+                item[extra_key] = str(value)
+        out.append(item)
+    return out
+
+
+def _sentiment_from_star_list(stars: Sequence[Decimal]) -> dict[str, str] | None:
+    if not stars:
+        return None
+    n = Decimal(len(stars))
+    positive = Decimal(sum(1 for s in stars if s >= 4))
+    neutral = Decimal(sum(1 for s in stars if s == 3))
+    negative = Decimal(sum(1 for s in stars if s < 3))
+    return {
+        "positive": str(quantize_cent(positive / n * 100)),
+        "neutral": str(quantize_cent(neutral / n * 100)),
+        "negative": str(quantize_cent(negative / n * 100)),
+    }
+
+
+def _distribution_from_star_list(stars: Sequence[Decimal]) -> dict[str, str]:
+    if not stars:
+        return {}
+    n = Decimal(len(stars))
+    return {
+        f"{star}星": str(quantize_cent(Decimal(sum(1 for s in stars if int(s) == star)) / n * 100))
+        for star in (5, 4, 3, 2, 1)
+    }
+
+
+def _extract_review_aspects_from_reviews(
+    reviews: Sequence[Mapping[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """FR-008：对实际抓取的逐条评论文本做词典匹配（卖点/痛点/改进建议）。"""
+    pros: list[dict[str, Any]] = []
+    for label, keywords in REVIEW_PROS_LEXICON:
+        hits: list[str] = []
+        review_ids: list[int] = []
+        asins: list[str] = []
+        for idx, review in enumerate(reviews):
+            lower = str(review.get("full_text") or "").lower()
+            matched = [k for k in keywords if k in lower]
+            if matched:
+                hits.append(matched[0])
+                review_ids.append(idx)
+                if review.get("asin"):
+                    asins.append(str(review["asin"]))
+        if review_ids:
+            pros.append({
+                "label": label, "keywords": sorted(set(hits)), "mentions": len(review_ids),
+                "asins": sorted(set(asins)), "review_indexes": review_ids,
+            })
+    pains: list[dict[str, Any]] = []
+    for label, keywords, suggestion in REVIEW_PAINS_LEXICON:
+        hits = []
+        review_ids = []
+        asins = []
+        for idx, review in enumerate(reviews):
+            lower = str(review.get("full_text") or "").lower()
+            matched = [k for k in keywords if k in lower]
+            if matched:
+                hits.append(matched[0])
+                review_ids.append(idx)
+                if review.get("asin"):
+                    asins.append(str(review["asin"]))
+        if review_ids:
+            pains.append({
+                "label": label, "keywords": sorted(set(hits)), "mentions": len(review_ids),
+                "asins": sorted(set(asins)), "review_indexes": review_ids, "improvement": suggestion,
+            })
+    pros.sort(key=lambda x: (-x["mentions"], x["label"]))
+    pains.sort(key=lambda x: (-x["mentions"], x["label"]))
+    improvements = [
+        f"针对「{p['label']}」：{p['improvement']}（{p['mentions']} 条实际评论提及）" for p in pains
+    ]
+    return pros, pains, improvements
+
+
+def _review_serializable(review: Mapping[str, Any]) -> dict[str, Any]:
+    out = {
+        "asin": review.get("asin"),
+        "rating": str(review["rating"]) if review.get("rating") is not None else None,
+        "title": review.get("title"),
+        "text": str(review.get("text") or "")[:500],
+        "date": review.get("date"),
+        "verified": review.get("verified"),
+        "helpful": review.get("helpful"),
+    }
+    for extra_key in ("sku", "platform", "store_name", "review_id"):
+        if review.get(extra_key) not in (None, ""):
+            out[extra_key] = review.get(extra_key)
+    return out
+
+
 def analyze_reviews(
     products: Sequence[Mapping[str, Any]],
     *,
     context_asins: Sequence[str] | None = None,
     details: Mapping[str, Mapping[str, Any]] | None = None,
+    collected_reviews: Sequence[Mapping[str, Any]] | None = None,
+    review_fetch_note: str | None = None,
+    review_fetch_attempted: bool = False,
+    collected_review_source: str | None = None,
 ) -> StageResult:
-    """评论分析：抽样商品详情页的星级分布 + Customers say 摘要；无摘要时文本洞察显式降级。"""
+    """评论分析（FR-008）：优先实际取得的逐条评论（星级 + 文本词典匹配）。
+
+    - 实际评论可用：情感按逐条评论星级汇总，卖点/痛点/改进建议按评论文本词典匹配；
+      数据源可为 ERP customer-voice（collected_review_source 标注）或公开评论抓取；
+    - 逐条评论未取得（登录/风控拦截、未配置抓取源或页面无评论）：回退抽样详情页星级分布 +
+      Amazon「Customers say」摘要，并显式标注「非逐条评论」与拦截/失败原因；
+    - 无任何评论数据：返回空结构与 Low 置信度（不编造）。
+    """
+    actual = _normalize_collected_reviews(collected_reviews)
+    actual_ok = bool(actual)
+    note = (review_fetch_note or "").strip() or None
+    review_text_status = "ok" if actual_ok else ("blocked" if review_fetch_attempted else "unavailable")
+    fetch_fields: dict[str, Any] = {
+        "review_fetch_attempted": bool(review_fetch_attempted),
+        "review_text_status": review_text_status,
+        "review_fetch_note": note,
+        "collected_review_count": len(actual),
+        "collected_reviews": [_review_serializable(r) for r in actual],
+    }
     empty_text = {
         "sentiment": None, "pros": [], "pains": [], "improvements": [],
         "text_analysis_status": "degraded",
         "text_analysis_missing_reason": "无评论文本数据源：情感比例、高频卖点、痛点与改进建议未生成",
     }
     details_map = {k: v for k, v in (details or {}).items() if v}
-    if details_map:
+    if details_map or actual_ok:
         card_by_asin = {str(p.get("ASIN") or ""): p for p in products}
         ratings: list[tuple[Decimal, Decimal]] = []
         counts: list[int] = []
@@ -520,8 +693,11 @@ def analyze_reviews(
             if summary:
                 summaries.append((asin, summary))
 
+        actual_stars = [r["rating"] for r in actual if r.get("rating") is not None]
         distribution: dict[str, str] = {}
+        distribution_basis = "抽样商品详情页未解析到星级分布"
         sentiment: dict[str, str] | None = None
+        sentiment_basis: str | None = None
         if hist_rows:
             weight_sum = sum((w for _, w in hist_rows), Decimal("0"))
             weighted: dict[int, Decimal] = {}
@@ -533,69 +709,115 @@ def analyze_reviews(
             neutral = quantize_cent(weighted[3])
             negative = quantize_cent(weighted[2] + weighted[1])
             sentiment = {"positive": str(positive), "neutral": str(neutral), "negative": str(negative)}
+            distribution_basis = "抽样商品详情页星级分布（1-5 星百分比，按评论数加权）"
+            sentiment_basis = (
+                "基于星级分布的代理指标：4-5 星正面、3 星中性、1-2 星负面"
+                + ("；逐条评论样例已抓取，比例仍按整体星级分布加权" if actual_ok else "（非逐条评论 NLP）")
+            )
+        elif actual_stars:
+            distribution = _distribution_from_star_list(actual_stars)
+            sentiment = _sentiment_from_star_list(actual_stars)
+            distribution_basis = f"实际抓取公开评论星级分布（{len(actual_stars)} 条）"
+            sentiment_basis = f"基于实际抓取公开评论的星级（{len(actual_stars)} 条：4-5 星正面、3 星中性、1-2 星负面）"
 
-        pros, pains, improvements = _extract_review_aspects(summaries)
-        if summaries and (pros or pains):
-            text_status = "ok"
-            text_missing = None
-        elif summaries:
-            text_status = "partial"
-            text_missing = "Amazon Customers say 摘要存在，但未命中预设好评/差评关键词词典（不生成泛化结论）"
+        if actual_ok:
+            pros, pains, improvements = _extract_review_aspects_from_reviews(actual)
+            custom_source = (collected_review_source or "").strip()
+            if custom_source:
+                text_basis = f"{custom_source} {len(actual)} 条（星级 + 评论文本关键词词典匹配）"
+                review_source = custom_source
+                source_label = (
+                    f"Amazon 商品详情页（星级分布）+ {custom_source}" if details_map else custom_source
+                )
+            else:
+                text_basis = f"实际抓取公开评论 {len(actual)} 条（星级 + 评论文本关键词词典匹配）"
+                review_source = "Amazon 公开评论页（逐条评论）"
+                source_label = "Amazon 商品详情页（星级分布）+ 公开评论页（逐条评论）"
+            if pros or pains:
+                text_status = "ok"
+                text_missing = None
+            else:
+                text_status = "partial"
+                text_missing = (
+                    f"{custom_source or '实际抓取的公开评论'}存在，但未命中预设好评/差评关键词词典（不生成泛化结论）"
+                )
         else:
-            text_status = "degraded"
-            text_missing = "抽样商品详情页无 Customers say 评论摘要（可能无评论或页面未展示），文本洞察未生成"
+            pros, pains, improvements = _extract_review_aspects(summaries)
+            text_basis = "Amazon Customers say 摘要关键词匹配（非逐条评论）"
+            if summaries and (pros or pains):
+                text_status = "ok"
+                text_missing = None
+            elif summaries:
+                text_status = "partial"
+                text_missing = "Amazon Customers say 摘要存在，但未命中预设好评/差评关键词词典（不生成泛化结论）"
+            else:
+                text_status = "degraded"
+                text_missing = "抽样商品详情页无 Customers say 评论摘要（可能无评论或页面未展示），文本洞察未生成"
+            if text_missing and note:
+                text_missing = f"{text_missing}；逐条公开评论未取得：{note}"
+            review_source = "Amazon 商品详情页（星级分布 + Customers say 评论摘要）"
+            source_label = review_source
 
         if ratings:
             weight_sum = sum((w for _, w in ratings), Decimal("0"))
             avg_rating = quantize_cent(sum((r * w for r, w in ratings), Decimal("0")) / weight_sum) if weight_sum > 0 else None
+        elif actual_stars:
+            avg_rating = quantize_cent(sum(actual_stars) / Decimal(len(actual_stars)))
         else:
             avg_rating = None
+
+        actual_asins = sorted({r["asin"] for r in actual if r.get("asin")})
         data: dict[str, Any] = {
             "avg_rating": str(avg_rating) if avg_rating is not None else None,
             "rating_distribution": distribution,
-            "rating_distribution_basis": (
-                "抽样商品详情页星级分布（1-5 星百分比，按评论数加权）"
-                if distribution else "抽样商品详情页未解析到星级分布"
-            ),
+            "rating_distribution_basis": distribution_basis,
             "sentiment": sentiment,
-            "sentiment_basis": (
-                "基于星级分布的代理指标：4-5 星正面、3 星中性、1-2 星负面（非逐条评论 NLP）"
-                if sentiment else None
-            ),
+            "sentiment_basis": sentiment_basis,
             "review_total": sum(counts) if counts else None,
             "review_median": str(quantize_cent(Decimal(str(statistics.median(counts))))) if counts else None,
-            "review_samples": len(details_map),
-            "detail_coverage": f"{len(details_map)}/{len(products) or len(details_map)}",
+            "review_samples": len(actual) if actual_ok else len(details_map),
+            "detail_sample_size": len(details_map),
+            "detail_coverage": f"{len(details_map)}/{len(products) or len(details_map) or len(actual)}",
             "context_asins": list(context_asins or []),
-            "sample_asins": list(details_map.keys()),
+            "sample_asins": list(details_map.keys()) or actual_asins,
             "pros": pros,
             "pains": pains,
             "improvements": improvements,
             "review_summaries": [{"asin": a, "text": t[:400]} for a, t in summaries],
             "text_analysis_status": text_status,
             "text_analysis_missing_reason": text_missing,
-            "review_source": "Amazon 商品详情页（星级分布 + Customers say 评论摘要）",
+            "text_analysis_basis": text_basis,
+            "review_source": review_source,
+            **fetch_fields,
         }
-        confidence = "Medium" if (len(details_map) >= 2 and distribution) or len(summaries) >= 2 else "Low"
-        return StageResult(
-            "review", "ok", confidence, "Amazon 商品详情页（星级分布 + Customers say 摘要）", None, data,
-            Evidence(
-                "Amazon 商品详情页（星级分布 + Customers say 摘要）",
+        if actual_ok:
+            confidence = "Medium" if len(actual) >= 5 else "Low"
+            evidence_text = (
+                f"实际逐条评论 {len(actual)} 条（来源：{review_source}；{len(actual_asins)} 个 ASIN/SKU）；"
+                f"好评点 {len(pros)} / 痛点 {len(pains)}；"
+                + (f"星级分布另取抽样详情页加权" if hist_rows else "星级分布来自实际评论")
+            )
+        else:
+            confidence = "Medium" if (len(details_map) >= 2 and distribution) or len(summaries) >= 2 else "Low"
+            evidence_text = (
                 f"抽样 {len(details_map)} 个 ASIN；星级分布按评论数加权；"
                 f"摘要 {len(summaries)} 条，提取好评点 {len(pros)} / 痛点 {len(pains)}；"
-                "文本来自 Amazon 评论摘要而非逐条评论",
-                confidence,
-            ),
+                "文本来自 Amazon 评论摘要而非逐条评论"
+                + (f"；逐条评论未取得：{note}" if note else "")
+            )
+        return StageResult(
+            "review", "ok", confidence, source_label, None, data,
+            Evidence(source_label, evidence_text, confidence),
         )
 
-    # 未取得商品详情时的回退：仅用搜索卡片的商品评分与评论数量（文本洞察降级）
+    # 未取得商品详情与逐条评论时的回退：仅用搜索卡片的商品评分与评论数量（文本洞察降级）
     if not products:
         return degraded_stage(
-            "review", "评论分析无数据来源：搜索结果为空，且无评论文本数据源",
+            "review", "评论分析无数据来源：搜索结果为空，且无逐条评论数据源",
             empty_data={
                 "avg_rating": None, "rating_distribution": {}, "review_total": None,
                 "review_median": None, "review_samples": 0, "context_asins": list(context_asins or []),
-                **empty_text,
+                **empty_text, **fetch_fields,
             },
             source="Amazon 搜索结果页",
         )
@@ -622,14 +844,15 @@ def analyze_reviews(
         "review_samples": len(counts),
         "context_asins": list(context_asins or []),
         "sample_asins": [p.get("ASIN") for p in products if p.get("ASIN")],
-        **empty_text,
+        **empty_text, **fetch_fields,
     }
     confidence = "Medium" if len(ratings) >= 10 else "Low"
     return StageResult(
         "review", "ok", confidence, "Amazon 搜索结果页", None, data,
         Evidence("Amazon 搜索结果页",
                  f"聚合 {len(products)} 个卡片的商品评分与评论数量（评论总计 {data['review_total']}）；"
-                 "未抓取评论文本，情感/卖点/痛点/改进建议未生成", confidence),
+                 "未抓取评论文本，情感/卖点/痛点/改进建议未生成"
+                 + (f"；逐条评论未取得：{note}" if note else ""), confidence),
     )
 
 
@@ -647,12 +870,14 @@ def analyze_keywords(
     *,
     max_keywords: int = 20,
     source: str | None = None,
+    fallback: bool = False,
 ) -> StageResult:
     """关键词研究：基于 Amazon 联想词 + 词数启发式（FR-009）。
 
     - 竞争度：词数 >=5 低、>=3 中、其余高；
     - 搜索量与建议 CPC 为估算（Amazon Autocomplete 不提供真实搜索量/CPC），逐项标注；
-    - 无联想词时由 Agent 显式降级，不用预设扩展词替代真实数据。
+    - 无联想词时由调用方按 FR-009 使用预设扩展词兜底（fallback=True），
+      来源与置信度显式标注为「预设扩展词兜底（非实时搜索建议）/Low」。
     """
     cleaned: list[str] = []
     seen: set[str] = set()
@@ -670,7 +895,7 @@ def analyze_keywords(
     src = source or "Amazon Autocomplete"
     if not cleaned:
         return degraded_stage(
-            "keyword", "未获取到 Amazon 联想词",
+            "keyword", "未获取到 Amazon 联想词且无可用预设扩展词",
             empty_data={"keywords": [], "keyword_count": 0,
                         "groups": {"core": [], "long_tail": [], "low_competition": []}},
             source=src,
@@ -690,7 +915,10 @@ def analyze_keywords(
             "word_count": word_count,
             "search_volume": search_volume_est,
             "search_volume_is_estimate": True,
-            "search_volume_basis": "基于 Amazon 联想词顺位估算（非平台真实搜索量）",
+            "search_volume_basis": (
+                "基于预设扩展词顺位估算（非平台真实搜索量；FR-009 兜底词）" if fallback
+                else "基于 Amazon 联想词顺位估算（非平台真实搜索量）"
+            ),
             "competition_level": competition,
             "competition_basis": "按词数启发式：>=5 词低竞争 / >=3 词中等 / 其余高竞争",
             "suggested_cpc": suggested_cpc,
@@ -705,24 +933,97 @@ def analyze_keywords(
         if competition == "low":
             groups["low_competition"].append(kw)
 
-    confidence = "Medium" if len(keywords) >= 5 else "Low"
+    confidence = "Low" if fallback else ("Medium" if len(keywords) >= 5 else "Low")
     data = {
         "seed_keyword": seed_keyword,
         "keyword_count": len(keywords),
         "keywords": keywords,
         "groups": groups,
-        "source_note": "Amazon 搜索建议（Autocomplete）实时联想词",
-        "estimate_note": "搜索量、竞争度与建议 CPC 均为估算/启发式指标，用于筛选方向，投放前需以广告平台数据复核",
+        "source_note": (
+            "预设扩展词兜底（非实时搜索建议；Amazon 联想词不可获取）" if fallback
+            else "Amazon 搜索建议（Autocomplete）实时联想词"
+        ),
+        "estimate_note": "搜索量、竞争度与建议 CPC 均为估算/启发式指标，用于筛选方向，投放前需以广告平台数据复核"
+        + ("；当前关键词为预设扩展词兜底，非实时数据" if fallback else ""),
+        "fallback_used": bool(fallback),
+        "fallback_note": (
+            "FR-009 预设扩展词兜底（非实时）：Amazon 联想词不可获取，以下词为按种子词拼接的预设扩展词，"
+            "不代表真实搜索热度或平台建议，仅用于方向参考"
+            if fallback else None
+        ),
     }
     return StageResult(
         "keyword", "ok", confidence, src, None, data,
         Evidence(
             src,
-            f"联想词 {len(cleaned)} 个；核心 {len(groups['core'])} / 长尾 {len(groups['long_tail'])} / "
-            f"低竞争 {len(groups['low_competition'])}；竞争度按词数估算，搜索量与 CPC 为估算",
+            f"{'预设扩展词兜底（非实时）' if fallback else '联想词'} {len(cleaned)} 个；"
+            f"核心 {len(groups['core'])} / 长尾 {len(groups['long_tail'])} / "
+            f"低竞争 {len(groups['low_competition'])}；竞争度按词数估算，搜索量与 CPC 为估算"
+            + ("；非实时搜索建议，置信度 Low" if fallback else ""),
             confidence,
         ),
     )
+
+
+def _normalize_erp_supplier_quotes(
+    erp_quotes: Sequence[Mapping[str, Any]],
+    *,
+    price_limit: Decimal | None,
+    max_moq: int | None,
+) -> tuple[list[dict[str, Any]], int]:
+    """归一化 ERP supplier-quotes 报价并按与 1688 相同的上限条件过滤（价格过滤仅对 CNY 报价生效）。"""
+    rows: list[dict[str, Any]] = []
+    filtered = 0
+    for raw in erp_quotes:
+        if not isinstance(raw, Mapping):
+            continue
+        price = to_decimal(raw.get("unit_price")) if raw.get("unit_price") not in (None, "") else None
+        currency = str(raw.get("currency") or "").strip().upper() or "未知"
+        moq_raw = raw.get("minimum_quantity")
+        moq: int | None
+        try:
+            moq = int(moq_raw) if moq_raw not in (None, "") else None
+        except (TypeError, ValueError):
+            moq = None
+        if price_limit is not None and currency == "CNY" and (price is None or price > price_limit):
+            filtered += 1
+            continue
+        if max_moq is not None and (moq is None or moq > max_moq):
+            filtered += 1
+            continue
+        lead_raw = raw.get("lead_days")
+        try:
+            lead_days = int(lead_raw) if lead_raw not in (None, "") else None
+        except (TypeError, ValueError):
+            lead_days = None
+        rows.append({
+            "quote_no": str(raw.get("quote_no") or ""),
+            "supplier_code": str(raw.get("supplier_code") or "") or None,
+            "supplier_name": str(raw.get("supplier_name") or "") or None,
+            "sku": str(raw.get("sku") or "") or None,
+            "product_name": str(raw.get("product_name") or "") or None,
+            "currency": currency,
+            "unit_price": str(quantize_cent(price)) if price is not None else None,
+            "minimum_quantity": moq,
+            "minimum_amount": str(raw.get("minimum_amount")) if raw.get("minimum_amount") not in (None, "") else None,
+            "lead_days": lead_days,
+            "valid_from": raw.get("valid_from"),
+            "valid_to": raw.get("valid_to"),
+            "enabled": bool(raw.get("enabled", True)),
+            "status": str(raw.get("status") or "") or None,
+            "version": raw.get("version"),
+            "source": "ERP supplier-quotes",
+        })
+    status_rank = {"effective": 0, "future": 1, "expired": 2, "disabled": 3}
+    rows.sort(key=lambda r: (
+        0 if r.get("enabled") else 1,
+        status_rank.get(str(r.get("status") or "").lower(), 4),
+        0 if r.get("currency") == "CNY" else 1,
+        str(r.get("currency") or ""),
+        to_decimal(r["unit_price"]) if r.get("unit_price") is not None else Decimal("999999999"),
+        str(r.get("quote_no") or ""),
+    ))
+    return rows, filtered
 
 
 def analyze_suppliers(
@@ -731,20 +1032,64 @@ def analyze_suppliers(
     keyword: str,
     max_price_cny: Decimal | str | None = None,
     max_moq: int | None = None,
+    erp_quotes: Sequence[Mapping[str, Any]] | None = None,
+    erp_quote_note: str | None = None,
+    erp_quote_error: str | None = None,
 ) -> StageResult:
-    """供应商寻源：1688 频道页报价归一化、过滤与按价格升序（FR-011）。"""
+    """供应商寻源：1688 频道页报价 + ERP supplier-quotes 已登记报价（FR-011）。
+
+    - 1688：频道页公开报价，归一化、过滤并按价格升序；
+    - ERP supplier-quotes：按匹配商品 SKU 读取的已登记报价（含币种、含税单价、起订量、起订金额、交期、
+      有效期、版本与状态），保留原币种不换算；同条件过滤（价格过滤仅对 CNY 报价生效）；
+    - 两者互相独立列示：ERP 报价不替代 1688 询价，也不代表资质/样品/交期审核通过；Alibaba 国际站仍未接入。
+    """
     filters = {
         "max_price_cny": str(max_price_cny) if max_price_cny not in (None, "") else None,
         "max_moq": int(max_moq) if max_moq not in (None, "") else None,
     }
-    if not offers:
+    price_limit = to_decimal(max_price_cny) if filters["max_price_cny"] else None
+    erp_raw = [dict(x) for x in (erp_quotes or []) if isinstance(x, Mapping)]
+    erp_rows, erp_filtered_out = _normalize_erp_supplier_quotes(
+        erp_raw, price_limit=price_limit, max_moq=filters["max_moq"],
+    )
+    erp_fields = (
+        "报价单号 quote_no / 供应商 supplier_name+supplier_code / SKU / 含税单价 unit_price / 币种 / "
+        "起订量 minimum_quantity / 起订金额 minimum_amount / 交期 lead_days / 有效期 valid_from~valid_to / "
+        "版本 version / 状态 status"
+    )
+    erp_status_counts: dict[str, int] = {}
+    for q in erp_rows:
+        status_key = str(q.get("status") or "unknown")
+        erp_status_counts[status_key] = erp_status_counts.get(status_key, 0) + 1
+    erp_block = {
+        "erp_quotes": erp_rows,
+        "erp_quote_count": len(erp_rows),
+        "erp_quote_total_fetched": len(erp_raw),
+        "erp_quote_filtered_out": erp_filtered_out,
+        "erp_quote_status_counts": erp_status_counts,
+        "erp_quote_effective_count": erp_status_counts.get("effective", 0),
+        "erp_quote_fields": erp_fields,
+        "erp_quote_note": erp_quote_note,
+        "erp_quote_error": erp_quote_error,
+        "erp_quote_source": "ERP supplier-quotes",
+    }
+    unavailable = [{"platform": "Alibaba", "reason": "本期未接入 Alibaba 国际站抓取"}]
+    if not offers and not erp_raw:
+        reason = "1688 频道页未返回可用报价与供应商（可能无该类目或触发风控）"
+        if erp_quote_note:
+            reason += f"；ERP 报价：{erp_quote_note}"
+        elif erp_quote_error:
+            reason += f"；ERP 报价：{erp_quote_error}"
         return degraded_stage(
-            "supplier", "1688 频道页未返回可用报价与供应商（可能无该类目或触发风控）",
-            empty_data={"suppliers": [], "supplier_count": 0, "price_range": None,
-                        "platform": "1688", "filters": filters},
+            "supplier", reason,
+            empty_data={
+                "suppliers": [], "supplier_count": 0, "price_range": None,
+                "platform": "1688", "platforms": ["1688"], "filters": filters,
+                "unavailable_platforms": unavailable, **erp_block,
+            },
             source="1688 频道页",
         )
-    price_limit = to_decimal(max_price_cny) if filters["max_price_cny"] else None
+
     rows: list[dict[str, Any]] = []
     for raw in offers:
         row = dict(raw)
@@ -761,8 +1106,34 @@ def analyze_suppliers(
     prices = [to_decimal(r["price"]) for r in rows if r.get("price") is not None]
     moqs = [int(r["min_order_qty"]) for r in rows if r.get("min_order_qty") is not None]
     filtered_out = len(offers) - len(rows)
+    has_erp = bool(erp_rows)
+    if rows and has_erp:
+        source_label = "1688 频道页 + ERP supplier-quotes"
+        note = (
+            "候选供应商含 1688 频道页报价（按价格升序）与 ERP 已登记供应商报价（supplier-quotes，含交期/有效期/版本，"
+            "保留原币种）；两者均不代表资质、样品、质量或交期审核通过；Alibaba 平台本期未接入（FR-011 部分满足）"
+        )
+    elif has_erp:
+        source_label = "ERP supplier-quotes"
+        note = (
+            "1688 频道页未返回可用报价；仅列示 ERP 已登记供应商报价（supplier-quotes，含交期/有效期/版本，保留原币种）；"
+            "不代表资质、样品、质量或交期审核通过；Alibaba 平台本期未接入（FR-011 部分满足）"
+        )
+    else:
+        source_label = "1688 频道页"
+        note = (
+            "候选供应商仅来自 1688 频道页报价，按价格升序；不代表资质、样品、质量或交期审核通过；"
+            "Alibaba 平台本期未接入（FR-011 部分满足）"
+        )
+    currency_note = None
+    if has_erp and price_limit is not None:
+        non_cny = sorted({q["currency"] for q in erp_rows if q.get("currency") not in (None, "CNY")})
+        if non_cny:
+            currency_note = f"价格上限仅对 CNY 报价过滤；ERP 非 CNY 报价（{', '.join(non_cny)}）未按汇率换算，保留列示"
     data = {
         "platform": "1688",
+        "platforms": ["1688"],
+        "unavailable_platforms": unavailable,
         "keyword": keyword,
         "total_fetched": len(offers),
         "supplier_count": len(rows),
@@ -773,22 +1144,35 @@ def analyze_suppliers(
         "median_moq": (int(statistics.median(moqs)) if moqs else None),
         "price_currency": "CNY",
         "suppliers": rows,
-        "field_gaps": "1688 频道页不返回店铺评分、营收与联系方式，统一为 null，不编造",
+        "field_gaps": "1688 频道页不返回店铺评分、营收与联系方式，统一为 null；Alibaba 平台本期未接入，不编造其数据；ERP 报价保留原始字段",
         "filter_note": (
             f"按价格≤¥{filters['max_price_cny']} / 起订量≤{filters['max_moq']} 过滤，筛除 {filtered_out} 条"
             if filtered_out and (filters["max_price_cny"] or filters["max_moq"]) else None
         ),
-        "note": "候选供应商仅来自 1688 频道页报价，按价格升序；不代表资质、样品、质量或交期审核通过",
-    }
-    confidence = "Medium" if len(rows) >= 3 else "Low"
-    return StageResult(
-        "supplier", "ok", confidence, "1688 频道页", None, data,
-        Evidence(
-            "1688 频道页",
-            f"解析 {len(offers)} 条报价，过滤后 {len(rows)} 家；"
-            f"报价区间 {data['price_range']}；按价格升序；店铺评分/营收/联系方式缺失标 null",
-            confidence,
+        "erp_filter_note": (
+            f"ERP 报价按相同条件筛除 {erp_filtered_out} 条" if erp_filtered_out else None
         ),
+        "currency_note": currency_note,
+        "note": note,
+        **erp_block,
+    }
+    if offers and not rows:
+        data["empty_after_filter_note"] = (
+            "应用筛选条件后无符合条件的 1688 供应商，可放宽价格上限或起订量后重新查询"
+            + ("；下方 ERP 已登记报价另表列示" if has_erp else "")
+        )
+    elif erp_raw and not erp_rows:
+        data["empty_after_filter_note"] = "应用筛选条件后无符合条件的 ERP 已登记报价，可放宽价格上限或起订量后重新查询"
+    confidence = "Medium" if (len(rows) >= 3 or len(erp_rows) >= 3) else "Low"
+    evidence_text = (
+        f"1688 解析 {len(offers)} 条报价，过滤后 {len(rows)} 家；报价区间 {data['price_range']}；按价格升序；"
+        f"店铺评分/营收/联系方式缺失标 null；ERP supplier-quotes 报价 {len(erp_rows)} 条"
+        + (f"（筛除 {erp_filtered_out} 条）" if erp_filtered_out else "")
+        + "；Alibaba 平台本期未接入"
+    )
+    return StageResult(
+        "supplier", "ok", confidence, source_label, None, data,
+        Evidence(source_label, evidence_text, confidence),
     )
 
 
@@ -1068,6 +1452,131 @@ def derive_dimension_scores(
             "profit": profit_score, "supply": supply_score}
 
 
+def explain_dimension_scores(
+    dimensions: Mapping[str, Decimal | str | int | None],
+    *,
+    market: StageResult,
+    trend: StageResult,
+    competitor: StageResult,
+    profit: StageResult,
+    supplier: StageResult | None = None,
+    unit_cost_usd: Decimal | str | None = None,
+    fx_cny_per_usd: Decimal | str = "7.1",
+) -> dict[str, str | None]:
+    """为五维得分生成确定性理由（用于 FR-012/FR-013 与页面「各项得分理由」）。"""
+    def _score_text(key: str) -> str:
+        value = dimensions.get(key)
+        return "未评分" if value is None else f"{value} 分"
+
+    reasons: dict[str, str | None] = {key: None for key in WEIGHTS}
+
+    # 市场需求
+    if market.status == "ok":
+        m = market.data.get("review_stats") or {}
+        median = m.get("median")
+        if median is not None:
+            reasons["demand"] = (
+                f"评论数中位数 {median}（市场样本 {market.data.get('sample_size', 0)} 条）；"
+                f"评分规则：≥1000→85 / ≥300→70 / ≥50→55 / 其余 40 → {_score_text('demand')}"
+            )
+        else:
+            reasons["demand"] = "市场样本缺评论数，需求维度未评分（不按 0 分计）"
+    else:
+        reasons["demand"] = f"市场概览未取得可用数据（{market.missing_reason or '显式降级'}），需求维度未评分"
+
+    # 趋势
+    if trend.status == "ok":
+        reasons["trend"] = (
+            f"Google Trends 方向 {trend.data.get('direction')}，前后半段变化 {trend.data.get('growth')}%；"
+            f"评分规则：up→85 / stable→60 / down→25 → {_score_text('trend')}"
+        )
+    else:
+        reasons["trend"] = f"趋势数据不可获取（{trend.missing_reason or '显式降级'}），趋势维度未评分"
+
+    # 竞争
+    conc_raw = market.data.get("brand_concentration") if market.status == "ok" else None
+    if competitor.status == "ok" and competitor.data.get("price_range") and conc_raw:
+        conc = to_decimal(conc_raw)
+        reasons["competition"] = (
+            f"Top3 品牌集中度 {conc}%（<35%→80 / <60%→65 / 其余 45），"
+            f"竞品价格区间 {competitor.data.get('price_range')} → {_score_text('competition')}"
+        )
+    else:
+        reasons["competition"] = "缺品牌集中度或竞品价格区间，竞争维度未评分（不按 0 分计）"
+
+    # 盈利能力
+    if profit.status in ("ok", "aborted") and profit.data.get("margin_pct") is not None:
+        reasons["profit"] = (
+            f"利润率 {profit.data.get('margin_pct')}%（目标 {profit.data.get('target_margin_pct')}%）；"
+            f"评分规则：≥30%→90 / ≥25%→80 / ≥15%→60 / ≥0→35 / 其余 10 → {_score_text('profit')}"
+        )
+    else:
+        reasons["profit"] = "利润测算未取得利润率，盈利维度未评分"
+
+    # 供应链
+    if supplier is None or supplier.status != "ok":
+        reasons["supply"] = "1688 无可用报价（供应商寻源未完成），供应链维度未评分"
+    else:
+        rows = supplier.data.get("suppliers") or []
+        if not rows:
+            reasons["supply"] = "1688 报价在筛选后为空，供应链维度按最低档 20 分处理"
+        else:
+            moqs = [Decimal(str(r["min_order_qty"])) for r in rows if r.get("min_order_qty") is not None]
+            prices = [to_decimal(r["price"]) for r in rows if r.get("price") not in (None, "")]
+            median_moq = statistics.median([float(m) for m in moqs]) if moqs else None
+            median_price = statistics.median([float(p) for p in prices]) if prices else None
+            planned_cny = (
+                float(to_decimal(unit_cost_usd) * to_decimal(fx_cny_per_usd))
+                if unit_cost_usd not in (None, "") else None
+            )
+            reasons["supply"] = (
+                f"1688 候选 {len(rows)} 家；中位起订量 "
+                f"{int(median_moq) if median_moq is not None else '未知'}；中位报价 "
+                f"{median_price if median_price is not None else '未知'} CNY"
+                + (f" vs 计划成本 {planned_cny:.2f} CNY" if planned_cny is not None else "")
+                + f" → {_score_text('supply')}"
+            )
+    return reasons
+
+
+def build_score_stage(
+    dimensions: Mapping[str, Decimal | str | int | None],
+    *,
+    market: StageResult,
+    trend: StageResult,
+    competitor: StageResult,
+    profit: StageResult,
+    supplier: StageResult | None = None,
+    unit_cost_usd: Decimal | str | None = None,
+    fx_cny_per_usd: Decimal | str = "7.1",
+    grades: Mapping[str, tuple[int, str]] | None = None,
+) -> StageResult:
+    """FR-012 综合评分：加权总分 + 等级 + 推荐动作 + 各维度得分理由（缺维度不按 0 分计）。"""
+    base = score_product(dimensions, grades=grades)
+    reasons = explain_dimension_scores(
+        dimensions, market=market, trend=trend, competitor=competitor, profit=profit,
+        supplier=supplier, unit_cost_usd=unit_cost_usd, fx_cny_per_usd=fx_cny_per_usd,
+    )
+    total = base.data.get("total_score")
+    decision = (
+        f"综合总分 {total}（{base.data.get('grade')} 级 · {base.data.get('grade_label')}）"
+        f"→ {base.data.get('action_label')}；{base.data.get('coverage_note')}"
+        if total is not None
+        else f"无可用维度，未生成总分；{base.data.get('coverage_note')}"
+    )
+    data = {**base.data, "dimension_reasons": reasons, "decision_summary": decision}
+    ev = base.evidence
+    return StageResult(
+        "score", base.status, base.confidence, base.source, base.missing_reason, data,
+        Evidence(ev.source, f"{ev.evidence}；各维度得分理由已列示", ev.confidence, ev.updated_at),
+        cached=base.cached,
+    )
+
+
+def _unknown(value: Any) -> str:
+    return "未知" if value is None else str(value)
+
+
 def build_research_report(
     *,
     keyword: str,
@@ -1075,7 +1584,21 @@ def build_research_report(
     stages: Sequence[StageResult],
     aborted_reason: str | None = None,
 ) -> str:
-    """FR-013：Markdown 报告，每个结论附来源/证据/置信度/更新时间四字段表。"""
+    """FR-013：Markdown 调研报告（结构完整 + 每阶段来源/证据/置信度/更新时间 + 下一步行动）。"""
+    stages_by = {s.stage: s for s in stages}
+
+    def not_available(stage: StageResult | None) -> str | None:
+        if stage is None:
+            return "- 未执行（流程未到达该阶段）"
+        if stage.status == "skipped":
+            return f"- 未执行：{stage.missing_reason or '前序阶段触发提前终止，本阶段跳过'}"
+        if stage.degraded:
+            return f"- 未取得可用数据（显式降级）：{stage.missing_reason or '数据源不可用'}"
+        return None
+
+    degraded = [s for s in stages if s.degraded]
+    executed = [s for s in stages if s.status in ("ok", "degraded", "aborted")]
+    score = stages_by.get("score")
     lines = [
         f"# 选品调研报告：{keyword}（{marketplace}）",
         "",
@@ -1083,10 +1606,262 @@ def build_research_report(
         "",
         "## 执行摘要",
         "",
-        f"- 阶段执行：{len(stages)}/9；显式降级：{sum(1 for s in stages if s.degraded)}；"
-        f"提前终止：{'是（' + aborted_reason + '）' if aborted_reason else '否'}",
-        "- 本报告结果用于候选品筛选，不能替代真实销量、供应商资质、物流税费与合规核验。",
-        "",
+        f"- 关键词：{keyword}；目标站点：{marketplace}；阶段执行：{len(executed)}/{len(STAGES)}；"
+        f"显式降级：{len(degraded)}；提前终止：{'是（' + aborted_reason + '）' if aborted_reason else '否'}",
+    ]
+    if score is not None and score.status == "ok" and score.data.get("total_score") is not None:
+        sd = score.data
+        lines.append(
+            f"- 综合评分：{sd.get('total_score')} 分（{sd.get('grade')} 级 · {sd.get('grade_label')}）"
+            f"→ {sd.get('action_label') or sd.get('action')}；{sd.get('coverage_note')}"
+        )
+    elif aborted_reason:
+        lines.append(f"- 流程提前终止，未生成综合评分：{aborted_reason}")
+    else:
+        lines.append("- 综合评分：未生成（前序数据不足）")
+    lines.append("- 用途边界：结果用于候选品筛选，不能替代真实销量、供应商资质、物流税费与合规核验。")
+    lines.append("")
+
+    # ---- 市场概览
+    lines += ["## 市场概览", ""]
+    stage = stages_by.get("market_overview")
+    gate = not_available(stage)
+    if gate:
+        lines.append(gate)
+    else:
+        d = stage.data
+        ps, rs, cs = d.get("price_stats") or {}, d.get("rating_stats") or {}, d.get("review_stats") or {}
+        top_brands = ", ".join(f"{b.get('brand')}（{b.get('count')}）" for b in (d.get("top_brands") or [])[:5]) or "未知"
+        lines += [
+            f"- 样本规模：{d.get('sample_size', 0)} 条；Amazon 搜索结果总数（约）：{_unknown(d.get('total_results'))}",
+            f"- 价格（USD）：均值 {_unknown(ps.get('mean'))} / 中位数 {_unknown(ps.get('median'))} / "
+            f"区间 {_unknown(ps.get('min'))}~{_unknown(ps.get('max'))} / 标准差 {_unknown(ps.get('std'))}",
+            f"- 评分：均值 {_unknown(rs.get('mean'))}（{rs.get('count', 0)} 条）；"
+            f"评论数：中位数 {_unknown(cs.get('median'))}（{cs.get('count', 0)} 条）",
+            f"- 品牌格局：品牌数 {_unknown(d.get('brand_count'))}；Top3 集中度 "
+            f"{str(d.get('brand_concentration')) + '%' if d.get('brand_concentration') is not None else '未知'}；"
+            f"Top 品牌：{top_brands}",
+            f"- 新品：{_unknown(d.get('new_product_count'))} 个，占比 {_unknown(d.get('new_product_ratio'))}%"
+            f"（{d.get('new_product_basis') or '启发式'}）",
+            f"- 口径说明：{d.get('total_results_basis') or '搜索结果为有限样本，不等于完整市场容量'}；{d.get('brand_note') or ''}",
+        ]
+    lines.append("")
+
+    # ---- 趋势分析
+    lines += ["## 趋势分析", ""]
+    stage = stages_by.get("trend")
+    gate = not_available(stage)
+    if gate:
+        lines.append(gate)
+    else:
+        d = stage.data
+        peaks = ", ".join(str(p.get("label")) for p in (d.get("peak_months") or [])) or "无"
+        lines += [
+            f"- 趋势方向：{_unknown(d.get('direction'))}；前后半段均值变化：{_unknown(d.get('growth'))}%；"
+            f"同比增速：{_unknown(d.get('yoy_growth'))}%",
+            f"- 峰值月份：{peaks}",
+            f"- 计算依据：{d.get('formula') or d.get('note') or '前后半段均值对比（>1.1 上升 / <0.9 下降）'}",
+            "- 解读边界：Google Trends 为相对热度指数，不等同于销售额；数据不可获取时的 stable 表示证据不足。",
+        ]
+    lines.append("")
+
+    # ---- 类目穿透
+    lines += ["## 类目穿透", ""]
+    stage = stages_by.get("category")
+    gate = not_available(stage)
+    if gate:
+        lines.append(gate)
+    else:
+        d = stage.data
+        lines += [
+            f"- 类目路径：{' › '.join(d.get('path') or []) or '未知'}（节点数 {d.get('node_count', 0)}）",
+            f"- BSR 基准：{_unknown(d.get('bsr_baseline'))}；类目规模估计（搜索结果总数代理）：{_unknown(d.get('category_size_estimate'))}",
+            f"- 说明：{d.get('note') or ''}；{d.get('size_basis') or ''}",
+        ]
+    lines.append("")
+
+    # ---- 竞品分析
+    lines += ["## 竞品分析", ""]
+    stage = stages_by.get("competitor")
+    gate = not_available(stage)
+    if gate:
+        lines.append(gate)
+    else:
+        d = stage.data
+        lines += [
+            f"- 竞品数量：{d.get('competitor_count', 0)}；价格区间：{_unknown(d.get('price_range'))}；"
+            f"平均评分：{_unknown(d.get('avg_rating'))}；详情覆盖：{_unknown(d.get('detail_coverage'))}",
+            f"- 页面完整度均值：{_unknown(d.get('listing_quality_avg'))}（{d.get('listing_quality_basis') or '仅统计已抽样详情行'}）",
+        ]
+        for row in (d.get("competitors") or [])[:5]:
+            bsr = row.get("bsr_primary")
+            bsr_text = f"#{bsr.get('rank')} {bsr.get('category')}" if isinstance(bsr, dict) else "未知"
+            lines.append(
+                f"- {row.get('asin') or '未知 ASIN'}｜{_unknown(row.get('brand'))}｜${_unknown(row.get('price'))}｜"
+                f"{_unknown(row.get('rating'))}★｜{_unknown(row.get('review_count'))} 评论｜BSR {bsr_text}｜"
+                f"预估月销 {_unknown(row.get('estimated_monthly_sales'))}｜完整度 {_unknown(row.get('listing_quality_score'))}"
+            )
+        lines.append("- 解读边界：预估月销按 BSR 启发式估算（15000/√BSR），非真实销量；未抽样详情行不计算页面完整度。")
+    lines.append("")
+
+    # ---- 评论洞察
+    lines += ["## 评论洞察", ""]
+    stage = stages_by.get("review")
+    gate = not_available(stage)
+    if gate:
+        lines.append(gate)
+    else:
+        d = stage.data
+        sentiment = d.get("sentiment")
+        sentiment_text = (
+            f"正面 {sentiment.get('positive')}% / 中性 {sentiment.get('neutral')}% / 负面 {sentiment.get('negative')}%"
+            if sentiment else "未知"
+        )
+        lines += [
+            f"- 平均评分：{_unknown(d.get('avg_rating'))}；星级分布：{d.get('rating_distribution') or '未知'}"
+            f"（{d.get('rating_distribution_basis') or ''}）",
+            f"- 情感比例：{sentiment_text}（{d.get('sentiment_basis') or '星级代理口径'}）",
+            f"- 文本来源：{d.get('text_analysis_basis') or d.get('review_source') or '未知'}；"
+            f"实际抓取逐条评论：{d.get('collected_review_count', 0)} 条；"
+            f"逐条评论状态：{d.get('review_text_status') or 'unknown'}"
+            + (f"（{d.get('review_fetch_note')}）" if d.get("review_fetch_note") else ""),
+        ]
+        if d.get("text_analysis_status") in ("degraded", "partial"):
+            lines.append(f"- 文本洞察限制：{d.get('text_analysis_missing_reason') or '文本洞察未完整生成'}（缺评论文本时仅保留评分概况）")
+        if d.get("pros"):
+            lines.append("- 用户称赞点：" + "；".join(f"{p.get('label')}（提及 {p.get('mentions')}）" for p in d["pros"][:6]))
+        if d.get("pains"):
+            lines.append("- 用户抱怨点：" + "；".join(f"{p.get('label')}（提及 {p.get('mentions')}）" for p in d["pains"][:6]))
+        for item in (d.get("improvements") or [])[:6]:
+            lines.append(f"- 改进建议：{item}")
+    lines.append("")
+
+    # ---- 关键词策略
+    lines += ["## 关键词策略", ""]
+    stage = stages_by.get("keyword")
+    gate = not_available(stage)
+    if gate:
+        lines.append(gate)
+    else:
+        d = stage.data
+        groups = d.get("groups") or {}
+        lines += [
+            f"- 关键词数量：{d.get('keyword_count', 0)}；核心词 {len(groups.get('core') or [])} / "
+            f"长尾词 {len(groups.get('long_tail') or [])} / 低竞争词 {len(groups.get('low_competition') or [])}",
+            f"- 来源：{d.get('source_note') or stage.source}"
+            + (f"；{d.get('fallback_note')}" if d.get("fallback_note") else ""),
+        ]
+        rows = d.get("keywords") or []
+        if rows:
+            lines += ["", "| 关键词 | 词数 | 竞争度（估算） | 建议 CPC（USD，估算） | 长尾 |", "|---|---|---|---|---|"]
+            for k in rows[:8]:
+                lines.append(
+                    f"| {k.get('keyword')} | {k.get('word_count')} | {k.get('competition_level')} | "
+                    f"{k.get('suggested_cpc')} | {'是' if k.get('is_long_tail') else '否'} |"
+                )
+        lines.append(f"- 口径提示：{d.get('estimate_note') or '搜索量与 CPC 为估算'}")
+    lines.append("")
+
+    # ---- 利润测算
+    lines += ["## 利润测算", ""]
+    stage = stages_by.get("profit")
+    gate = not_available(stage)
+    if gate:
+        lines.append(gate)
+    else:
+        d = stage.data
+        a = d.get("assumptions") or {}
+        verdict = "低于目标 → 建议调整定价或放弃并提前终止" if d.get("below_target") else "达到目标利润率"
+        lines += [
+            f"- 售价 ${a.get('price_usd')}；采购成本 ${a.get('unit_cost_usd')}；FBA 尺寸档位 {a.get('size_tier')}",
+            f"- 费用：佣金 ${d.get('commission_usd')} + FBA 配送 ${d.get('fba_fulfillment_usd')} + "
+            f"仓储 ${d.get('storage_usd')} + 头程 ${d.get('freight_usd')} + 关税 ${d.get('tariff_usd')} "
+            f"= 总费用 ${d.get('total_fee_usd')}",
+            f"- 净利润 ${d.get('net_profit_usd')}；利润率 {d.get('margin_pct')}%（目标 {d.get('target_margin_pct')}%）→ {verdict}",
+            f"- 规则来源：{d.get('fee_rule_source') or '内置可配置费用规则表'}",
+        ]
+    lines.append("")
+
+    # ---- 供应商信息
+    lines += ["## 供应商信息", ""]
+    stage = stages_by.get("supplier")
+    gate = not_available(stage)
+    if gate:
+        lines.append(gate)
+    else:
+        d = stage.data
+        lines += [
+            f"- 已接入平台：{', '.join(d.get('platforms') or ['1688'])}；"
+            "Alibaba 平台本期未接入（FR-011 部分满足，不编造其数据）",
+            f"- 候选供应商：{d.get('supplier_count', 0)} 家（解析 {d.get('total_fetched', 0)} 条，筛选剔除 {d.get('filtered_out', 0)} 条）；"
+            f"报价区间 {_unknown(d.get('price_range'))} CNY；中位价 {_unknown(d.get('median_price'))} CNY；"
+            f"中位起订量 {_unknown(d.get('median_moq'))}",
+            f"- 字段缺口：{d.get('field_gaps') or ''}",
+        ]
+        for row in (d.get("suppliers") or [])[:5]:
+            lines.append(
+                f"- {_unknown(row.get('name'))}｜¥{_unknown(row.get('price'))}｜起订量 {_unknown(row.get('min_order_qty'))}｜"
+                f"回头率 {_unknown(row.get('repurchase_rate_pct'))}%｜{row.get('product_title') or ''}"
+            )
+        erp_quotes = d.get("erp_quotes") or []
+        if erp_quotes:
+            lines.append(
+                f"- ERP 已登记报价（supplier-quotes）：{len(erp_quotes)} 条（含税单价/币种/起订量/起订金额/交期/有效期/版本；"
+                "保留原币种，不替代 1688 询价与资质审核）"
+            )
+            status_counts = d.get("erp_quote_status_counts") or {}
+            if status_counts:
+                lines.append(
+                    "- ERP 报价状态："
+                    + "、".join(f"{k} {v} 条" for k, v in sorted(status_counts.items()))
+                    + f"（有效 effective {d.get('erp_quote_effective_count', 0)} 条；过期/停用报价仅作历史参考）"
+                )
+            for q in erp_quotes[:5]:
+                lines.append(
+                    f"  - {_unknown(q.get('quote_no'))}｜{_unknown(q.get('supplier_name'))}｜SKU {_unknown(q.get('sku'))}｜"
+                    f"{_unknown(q.get('currency'))} {_unknown(q.get('unit_price'))}｜起订量 {_unknown(q.get('minimum_quantity'))}｜"
+                    f"交期 {_unknown(q.get('lead_days'))} 天｜有效期 {_unknown(q.get('valid_from'))}~{_unknown(q.get('valid_to'))}｜"
+                    f"状态 {_unknown(q.get('status'))} v{_unknown(q.get('version'))}"
+                )
+        elif d.get("erp_quote_note") or d.get("erp_quote_error"):
+            lines.append(f"- ERP 报价：{d.get('erp_quote_note') or d.get('erp_quote_error')}")
+        if d.get("erp_filter_note"):
+            lines.append(f"- {d['erp_filter_note']}")
+        if d.get("currency_note"):
+            lines.append(f"- {d['currency_note']}")
+        if d.get("filter_note"):
+            lines.append(f"- 筛选：{d['filter_note']}")
+        lines.append(f"- 解读边界：{d.get('note') or '候选清单只是询价线索，不代表资质审核通过'}")
+    lines.append("")
+
+    # ---- 综合评分与建议
+    lines += ["## 综合评分与建议", ""]
+    stage = stages_by.get("score")
+    gate = not_available(stage)
+    if gate:
+        lines.append(gate)
+    else:
+        d = stage.data
+        lines += [
+            f"- 总分：{_unknown(d.get('total_score'))}；等级：{d.get('grade')}（{d.get('grade_label')}）；"
+            f"推荐动作：{d.get('action')}（{d.get('action_label') or d.get('action')}）",
+            f"- 覆盖度：{d.get('covered_dimensions')}/{d.get('total_dimensions')}；{d.get('coverage_note')}",
+            f"- 结论：{d.get('decision_summary') or d.get('coverage_note')}",
+            "",
+            "| 维度 | 权重 | 得分 | 评分理由 |",
+            "|---|---|---|---|",
+        ]
+        reasons = d.get("dimension_reasons") or {}
+        for key, weight in (d.get("weights") or {}).items():
+            lines.append(
+                f"| {DIMENSION_LABELS.get(key, key)} | {weight} | {_unknown((d.get('dimension_scores') or {}).get(key))} | "
+                f"{reasons.get(key) or '—'} |"
+            )
+        lines.append("- 权重：市场需求 30% / 趋势 15% / 竞争 25% / 利润 20% / 供应链 10%；缺失维度排除分母，不按 0 分计。")
+    lines.append("")
+
+    # ---- 结论与证据表（每阶段来源 / 证据 / 置信度 / 数据更新时间）
+    lines += [
         "## 结论与证据表",
         "| 阶段 | 结论摘要 | 来源 | 证据 | 置信度 | 数据更新时间 |",
         "|---|---|---|---|---|---|",
@@ -1098,6 +1873,7 @@ def build_research_report(
             f"| {STAGE_LABELS.get(s.stage, s.stage)} | {summary} | {ev.source} | {ev.evidence} | "
             f"{ev.confidence} | {ev.updated_at} |"
         )
+
     profit = next((s for s in stages if s.stage == "profit" and s.status in ("ok", "aborted")), None)
     if profit and profit.data.get("assumptions"):
         a = profit.data["assumptions"]
@@ -1118,10 +1894,76 @@ def build_research_report(
         for s in stages
         if not s.degraded and s.status == "ok" and s.data.get("text_analysis_status") in ("degraded", "partial")
     ]
+    keyword_stage = stages_by.get("keyword")
+    if keyword_stage and keyword_stage.status == "ok" and keyword_stage.data.get("fallback_used"):
+        partial.append("关键词研究（当前为预设扩展词兜底，非实时搜索建议，置信度 Low）")
     if missing or partial:
         lines += ["", "## 待补数据清单", ""]
         lines += [f"- {name}：未取得可用数据，已显式降级，不参与评分" for name in missing]
         lines += [f"- {name}" for name in partial]
+
+    # ---- 下一步行动建议（确定性规则，不构成收益承诺）
+    lines += ["", "## 下一步行动建议", ""]
+    actions: list[str] = [
+        "人工复核目标站点的真实需求、竞争格局、完整成本（尺寸重量/物流/税费/退货/促销）与合规、知识产权要求；综合评分只作筛选起点。"
+    ]
+    review_stage = stages_by.get("review")
+    if review_stage is not None and review_stage.status == "ok":
+        rd = review_stage.data
+        top_pains = [p.get("label") for p in (rd.get("pains") or [])[:3] if p.get("label")]
+        if top_pains:
+            actions.append(
+                "把高频痛点转成打样验收项：" + "、".join(top_pains) + "；向供应商索取样品并逐项验收后再决定首批采购。"
+            )
+        if rd.get("review_text_status") != "ok":
+            actions.append(
+                "逐条公开评论未取得（登录/风控拦截或未配置抓取源）：当前文本洞察基于 Amazon「Customers say」摘要，"
+                "建议登录 Seller Central 核实真实差评与退货原因后再定型。"
+            )
+    supplier_stage = stages_by.get("supplier")
+    if supplier_stage is not None and supplier_stage.status == "ok" and (supplier_stage.data.get("suppliers") or []):
+        sd = supplier_stage.data
+        actions.append(
+            "对 1688 候选供应商逐一询价、索样并核验资质/交期/知识产权；Alibaba 平台本期未接入，可在 1688 之外人工补充询价。"
+        )
+        try:
+            moq = sd.get("median_moq")
+            price = sd.get("median_price")
+            if moq is not None and price is not None:
+                capital = (Decimal(str(moq)) * to_decimal(price)).quantize(Decimal("0.01"))
+                actions.append(
+                    f"首批资金占用估算：中位起订量 {moq} 件 × 中位价 ¥{price} ≈ ¥{capital}（不含物流与推广费用），"
+                    "若试单量低于起订量需先谈小批量试单。"
+                )
+        except (TypeError, ValueError):
+            pass
+    if profit and profit.data:
+        if profit.data.get("below_target"):
+            actions.append(
+                f"当前利润率 {profit.data.get('margin_pct')}% 低于目标 {profit.data.get('target_margin_pct')}%："
+                "先调整定价或成本假设并重新测算，未达标前不建议推进。"
+            )
+        else:
+            actions.append(
+                "用供应商有效报价与准确尺寸重量重算利润（当前售价/成本为假设值，费率为内置规则表），确认利润率仍达标。"
+            )
+    if keyword_stage and keyword_stage.status == "ok":
+        if keyword_stage.data.get("fallback_used"):
+            actions.append(
+                "关键词当前为预设扩展词兜底（非实时）：投放前用 Amazon 广告后台或关键词工具复核搜索量与 CPC。"
+            )
+        else:
+            actions.append("关键词搜索量与建议 CPC 为估算：投放前用广告平台数据复核后再用于标题与广告预算。")
+    trend_stage = stages_by.get("trend")
+    if trend_stage is not None and trend_stage.status == "ok":
+        peaks = trend_stage.data.get("peak_months") or []
+        if peaks:
+            actions.append(
+                f"结合趋势峰值月份（{', '.join(str(p.get('label')) for p in peaks[:3])}）安排试销与备货节奏，避免旺季前断货或淡季压货。"
+            )
+    if degraded:
+        actions.append("按「待补数据清单」补齐降级阶段数据后复跑调研；缺失维度不按 0 分计。")
+    lines += [f"{idx}. {text}" for idx, text in enumerate(actions, 1)]
     return "\n".join(lines)
 
 
@@ -1134,6 +1976,11 @@ def _stage_summary(result: StageResult) -> str:
                 + (f"（搜索总数约 {total}）" if total is not None else "")
                 + f"；Top3 品牌集中度 {conc + '%' if conc is not None else '未知'}")
     if result.stage == "review":
+        if d.get("collected_review_count"):
+            return (
+                f"实际评论 {d.get('collected_review_count')} 条；评分均值 {d.get('avg_rating')}；"
+                f"好评点 {len(d.get('pros') or [])} / 痛点 {len(d.get('pains') or [])}"
+            )
         if d.get("sentiment"):
             return (f"评分均值 {d.get('avg_rating')}；星级分布 5星 {d['rating_distribution'].get('5星')}%；"
                     f"好评点 {len(d.get('pros') or [])} / 痛点 {len(d.get('pains') or [])}（摘要 {len(d.get('review_summaries') or [])} 条）")
@@ -1151,11 +1998,16 @@ def _stage_summary(result: StageResult) -> str:
         g = d.get("groups") or {}
         return (f"关键词 {d.get('keyword_count', 0)} 个；核心 {len(g.get('core', []))} / "
                 f"长尾 {len(g.get('long_tail', []))} / 低竞争 {len(g.get('low_competition', []))}；"
-                "搜索量与 CPC 为估算")
+                + ("预设扩展词兜底（非实时）" if d.get("fallback_used") else "搜索量与 CPC 为估算"))
     if result.stage == "profit":
         return f"净利润 ${d.get('net_profit_usd')}；利润率 {d.get('margin_pct')}%"
     if result.stage == "supplier":
-        return f"1688 候选 {d.get('supplier_count', 0)} 家；报价区间 {d.get('price_range')}（CNY，按价格升序）"
+        erp_n = d.get("erp_quote_count") or 0
+        return (
+            f"1688 候选 {d.get('supplier_count', 0)} 家；报价区间 {d.get('price_range')}（CNY，按价格升序）；"
+            + (f"ERP 已登记报价 {erp_n} 条；" if erp_n else "")
+            + "Alibaba 未接入"
+        )
     if result.stage == "score":
         return f"总分 {d.get('total_score')}（{d.get('grade')}/{d.get('action_label') or d.get('action')}）；{d.get('coverage_note')}"
     return f"状态 {result.status}"

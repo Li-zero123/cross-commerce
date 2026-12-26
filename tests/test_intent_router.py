@@ -263,3 +263,94 @@ def test_llm_classified_tool_intent_routes_to_single_tool():
     assert resp.intent == "trend" and resp.intent_method == "llm"
     assert resp.route == "tool" and resp.stage is not None and resp.stage.stage == "trend"
     assert len(llm.calls) == 1 and "意图分类器" in llm.calls[0]["system"]  # 仅调用一次意图分类
+
+
+# ------------------------------------------------- 11 个模拟问题与附加参数（页面/路由重建）
+def test_document_eleven_questions_intent_keyword_and_params():
+    from src.rules.intent import SIMULATED_QUESTIONS
+
+    assert len(SIMULATED_QUESTIONS) == 11
+    expected = {
+        "1": "full_pipeline", "2": "market_overview", "3": "trend", "4": "competitor",
+        "5": "profit", "6": "keyword", "7": "review", "8": "supplier", "9": "category",
+        "10": "score", "11": "qna",
+    }
+    for item in SIMULATED_QUESTIONS:
+        r = classify_by_rules(item["question"])
+        assert r.intent == expected[item["index"]] == item["intent"], item["index"]
+        if item["index"] == "11":
+            assert r.keyword == "ASIN SKU"
+        else:
+            assert r.keyword == "宠物饮水机", (item["index"], r.keyword)
+        assert r.marketplace == "US"
+
+    b3 = classify_by_rules(SIMULATED_QUESTIONS[2]["question"])
+    assert b3.additional_params == {"timeframe": "12m"}
+    b4 = classify_by_rules(SIMULATED_QUESTIONS[3]["question"])
+    assert b4.additional_params == {"limit": 10}
+    b5 = classify_by_rules(SIMULATED_QUESTIONS[4]["question"])
+    assert b5.additional_params == {"price_usd": "29.99", "unit_cost_cny": "40"}
+    b8 = classify_by_rules(SIMULATED_QUESTIONS[7]["question"])
+    assert b8.additional_params == {"supplier_max_price_cny": "50", "supplier_max_moq": 100}
+    assert classify_by_rules("韩国站 宠物饮水机").marketplace == "US"  # 未支持站点回落默认
+
+
+def test_router_converts_cny_cost_and_applies_supplier_filters():
+    from src.rules.intent import SIMULATED_QUESTIONS
+
+    class LimitedSupplier(FakeSupplier):
+        def search(self, keyword, max_results=20):
+            return [
+                {"name": "A", "product_title": "宠物饮水机 A", "price": "35.00", "min_order_qty": 2, "link": "a"},
+                {"name": "B", "product_title": "宠物饮水机 B", "price": "80.00", "min_order_qty": 10, "link": "b"},
+                {"name": "C", "product_title": "宠物饮水机 C", "price": "45.00", "min_order_qty": 500, "link": "c"},
+                {"name": "D", "product_title": "宠物饮水机 D", "price": "50.00", "min_order_qty": 100, "link": "d"},
+            ]
+
+    agent = _agent(supplier_source=LimitedSupplier(offers=[]))
+    router = ProductResearchRouter(agent)
+
+    # 第 5 题：成本 40 元人民币 → 按 7.1 折算 USD 5.63 后测算利润
+    profit = router.handle(SIMULATED_QUESTIONS[4]["question"])
+    assert profit.intent == "profit" and profit.route == "tool" and profit.stage.stage == "profit"
+    assert profit.additional_params == {"price_usd": "29.99", "unit_cost_cny": "40"}
+    assert profit.effective_params["unit_cost_usd"] == "5.63"
+    assert profit.effective_params["unit_cost_conversion"] == "¥40 ÷ 7.1 = $5.63"
+    assert profit.stage.data["assumptions"]["unit_cost_usd"] == "5.63"
+    assert profit.stage.data["net_profit_usd"] == "14.01"  # 29.99 - 5.63 - 10.35
+    assert profit.stage.data["margin_pct"] == "46.72"
+
+    # 第 8 题：采购单价 ≤50 元、起订量 ≤100 件 → 过滤后仅 A、D
+    sup = router.handle(SIMULATED_QUESTIONS[7]["question"])
+    assert sup.intent == "supplier" and sup.route == "tool" and sup.stage.stage == "supplier"
+    assert sup.additional_params == {"supplier_max_price_cny": "50", "supplier_max_moq": 100}
+    assert sup.effective_params["supplier_max_price_cny"] == "50"
+    assert sup.effective_params["supplier_max_moq"] == 100
+    data = sup.stage.data
+    assert data["filters"] == {"max_price_cny": "50", "max_moq": 100}
+    assert data["supplier_count"] == 2 and data["filtered_out"] == 2
+    assert [r["name"] for r in data["suppliers"]] == ["A", "D"]
+    assert "Alibaba 平台本期未接入" in sup.stage.evidence.evidence or data["unavailable_platforms"]
+
+
+def test_qna_asin_sku_question_gets_specific_answer():
+    router = ProductResearchRouter(_agent())
+    resp = router.handle("亚马逊的 ASIN 和 SKU 有什么区别？请举例说明。")
+    assert resp.intent == "qna" and resp.route == "qna" and resp.status == "ok"
+    assert resp.answer_source == "knowledge_base"
+    assert "唯一标识" in resp.answer and "库存编码" in resp.answer and "B0" in resp.answer
+
+
+def test_router_effective_params_show_unit_cost_conversion_and_keyword_fallback(monkeypatch):
+    from src.rules.intent import SIMULATED_QUESTIONS
+
+    # 关键词联想词不可用 → 预设扩展词兜底并标 Low（通过路由单工具返回）
+    agent = _agent(autocomplete_source=FakeAutocomplete([], error="429"))
+    router = ProductResearchRouter(agent)
+    resp = router.handle(SIMULATED_QUESTIONS[5]["question"])
+    assert resp.intent == "keyword" and resp.route == "tool" and resp.stage.stage == "keyword"
+    assert resp.stage.status == "ok" and resp.stage.confidence == "Low"
+    assert resp.stage.data["fallback_used"] is True
+    assert resp.stage.data["keywords"][0]["keyword"] == "宠物饮水机"
+    assert resp.stage.data["keywords"][1]["keyword"] == "宠物饮水机 过滤器"
+    assert "429" in resp.stage.data["source_diagnostic"]

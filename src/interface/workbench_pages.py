@@ -36,6 +36,7 @@ HOME_PAGE = "工作台首页"
 APPROVAL_PAGE = "审批中心"
 AUDIT_PAGE = "全局审计"
 NAV_KEY = "nav-page"
+PENDING_NAV_KEY = "nav-pending"
 
 PAGE_SUPPLY = "智能供应链 Agent"
 PAGE_RESEARCH = "选品分析 Agent"
@@ -64,7 +65,9 @@ _AGENT_CARDS: tuple[tuple[str, str, str, str], ...] = (
 
 
 def _goto(page: str) -> None:
-    st.session_state[NAV_KEY] = page
+    # 不能直接改导航 radio 的 session_state（控件实例化后禁止写入），
+    # 改为记录待跳转页面，由 main() 在创建 radio 之前消费。
+    st.session_state[PENDING_NAV_KEY] = page
     st.rerun()
 
 
@@ -611,6 +614,7 @@ __all__ = [
     "APPROVAL_PAGE",
     "AUDIT_PAGE",
     "NAV_KEY",
+    "PENDING_NAV_KEY",
     "PAGE_SUPPLY",
     "PAGE_RESEARCH",
     "PAGE_FINANCE",

@@ -89,6 +89,17 @@ def test_demo_recon_analysis(tmp_path):
     assert res.refund_checks[0].check_status == "matched"
     assert res.unpriced[0].order_sn == "SO-DEMO-0004" and res.unpriced[0].ar_due_amount == Decimal("20.00")
     assert res.exposure_by_currency == {"USD": Decimal("35.00")}
+    inv_by_sn = {row.order_sn: row for row in res.invoice_checks}
+    assert inv_by_sn["SO-DEMO-0001"].check_status == "matched"
+    assert inv_by_sn["SO-DEMO-0001"].valid_invoice_no == "CI-S-DEMO-0001"
+    assert inv_by_sn["SO-DEMO-0001"].diff == Decimal("0.00")
+    assert inv_by_sn["SO-DEMO-0002"].check_status == "draft_only"
+    assert inv_by_sn["SO-DEMO-0003"].check_status == "voided_only"
+    assert inv_by_sn["SO-DEMO-0004"].check_status == "unpriced_order"
+    assert ra.evidence["invoice_status_counts"] == {
+        "matched": 1, "draft_only": 1, "voided_only": 1, "unpriced_order": 1,
+    }
+    assert "商业发票逐单匹配" in ra.explanation
 
     assert "【对账范围与口径】" in ra.explanation
     assert "应收少记" in ra.explanation and "不认定平台收费错误" in ra.explanation
@@ -246,12 +257,15 @@ def test_facts_summaries(tmp_path):
 # ------------------------------------------------------------------ 真实 ERP 输入构造（伪 ERP）
 class FakeERP:
     def __init__(self, *, orders, receivables=None, history=None, returns=None, invoices=None,
-                 report=None, rates=None, payables=None, fail_ar=None, fail_extra=None):
+                 invoices_by_order=None, fail_invoice=None, report=None, rates=None, payables=None,
+                 fail_ar=None, fail_extra=None):
         self.orders = orders
         self.receivables = receivables or {}
         self.history = history or {}
         self.returns = returns or {}
         self.invoices = invoices or {"draft": 1, "confirmed": 2, "void": 3}
+        self.invoices_by_order = invoices_by_order or {}
+        self.fail_invoice = set(fail_invoice or ())
         self.report = report or {"source_count": 1, "metrics": [["贡献利润（USD）", "1.00", "未扣广告"]]}
         self.rates = rates or {"items": [{"base_currency": "USD", "quote_currency": "CNY", "rate": "7.12"}], "total": 1}
         self.payables = payables or {}
@@ -290,6 +304,12 @@ class FakeERP:
         if key == "exchange_rates":
             return self.rates
         if key == "commercial_invoices":
+            if "source_resource" in p:
+                oid = str(p.get("source_id"))
+                if oid in self.fail_invoice:
+                    raise ERPValidationError("mock invoice failure")
+                rows = self.invoices_by_order.get(oid, [])
+                return {"items": rows, "total": len(rows)}
             return {"items": [], "total": self.invoices.get(p.get("status"))}
         if key == "accounts_payable":
             sn = p["order_sn"]
@@ -350,6 +370,10 @@ def test_build_erp_inputs_queries_and_truncation():
     assert first_call[1] == {"date_from": "2025-12-01", "date_to": "2025-12-07", "q": "SKU-A", "field": "sku", "limit": 50, "offset": 0}
     # 应收逐单 + 历史汇率仅对有 economics 的订单 + 退款单查退货
     assert erp.calls.count(("accounts_receivable", {"order_sn": "SO-1", "limit": 10})) == 1
+    # 发票按订单 ID 逐单查询（source_resource=sales-orders + source_id）
+    assert erp.calls.count(("commercial_invoices", {
+        "source_resource": "sales-orders", "source_id": 11, "limit": 20,
+    })) == 1
     assert any(k == "exchange_rates_history" and p == {"order_sn": "SO-1", "limit": 1} for k, p in erp.calls)
     assert any(k == "sales_returns" and p == {"order_id": 12, "limit": 20} for k, p in erp.calls)
     assert any(k == "sales_report" and p == {"kind": "profit", "date_from": "2025-12-01", "date_to": "2025-12-07", "sku": "SKU-A"} for k, p in erp.calls)
@@ -399,6 +423,33 @@ def test_build_erp_inputs_records_partial_errors_and_no_report():
     pending_orders = {p.order_sn: p for p in ra.result.pending_evidence}
     assert "SO-2" in pending_orders and pending_orders["SO-2"].classification == "pending_evidence"
     assert len(ra.result.unmatched_expected) == 0
+
+
+def test_build_erp_inputs_matches_invoices_and_records_invoice_errors():
+    orders = [_erp_order("SO-1", oid=11, gross=10000), _erp_order("SO-2", oid=12, gross=5000)]
+    erp = FakeERP(
+        orders=orders,
+        receivables={"SO-1": [_erp_ar(1, "SO-1", "100.00")], "SO-2": [_erp_ar(2, "SO-2", "50.00")]},
+        invoices_by_order={
+            "11": [{
+                "id": 811, "invoice_no": "CI-1", "source_resource": "sales-orders", "source_id": 11,
+                "currency": "USD", "amount": "100.00", "status": "confirmed",
+            }],
+        },
+        fail_invoice={"12"},
+    )
+    inputs = build_erp_finance_inputs(
+        erp, sku="SKU-A", date_from="2025-12-01", date_to="2025-12-07", max_orders=10,
+    )
+    assert inputs.evidence["invoice_queried_orders"] == 2
+    assert inputs.evidence["invoice_orders_with_records"] == 1
+    assert "12" in inputs.evidence["invoice_errors"]
+    ra = FinanceAgent().reconcile(inputs, save=False)
+    rows = {r.order_sn: r for r in ra.result.invoice_checks}
+    assert rows["SO-1"].check_status == "matched" and rows["SO-1"].valid_invoice_no == "CI-1"
+    # 查询失败 → 待补证据，不误判为「未登记发票」
+    assert rows["SO-2"].check_status == "pending_evidence" and "mock invoice failure" in rows["SO-2"].note
+    assert ra.evidence["invoice_status_counts"] == {"matched": 1, "pending_evidence": 1}
 
 
 def test_profit_evidence_flags_multi_sku_orders(tmp_path):

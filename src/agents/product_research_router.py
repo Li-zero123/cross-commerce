@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping
 
 from src.agents.product_research import ProductResearchAgent, ResearchRequest, ResearchRun
 from src.rules.intent import (
@@ -36,6 +36,28 @@ ROUTE_LABELS: dict[str, str] = {
 }
 
 
+def _convert_cost_usd(extra: Mapping[str, Any], fx_cny_per_usd: str) -> tuple[str, dict[str, Any]]:
+    """成本参数归一化为 USD：人民币成本按 fx_cny_per_usd 折算（FR-010）。"""
+    meta: dict[str, Any] = {}
+    if extra.get("unit_cost_cny") not in (None, ""):
+        from decimal import Decimal
+
+        from src.domain.money import quantize_cent, to_decimal
+
+        cny = to_decimal(extra["unit_cost_cny"])
+        fx = to_decimal(fx_cny_per_usd)
+        if fx <= 0:
+            raise ValueError("汇率必须为正")
+        usd = quantize_cent(cny / fx)
+        meta["unit_cost_cny"] = str(cny)
+        meta["fx_cny_per_usd"] = str(fx)
+        meta["unit_cost_conversion"] = f"¥{cny} ÷ {fx} = ${usd}"
+        return str(usd), meta
+    if extra.get("unit_cost_usd") not in (None, ""):
+        return str(extra["unit_cost_usd"]), meta
+    return "8.50", meta
+
+
 @dataclass(frozen=True)
 class RoutedResponse:
     raw_input: str
@@ -44,6 +66,7 @@ class RoutedResponse:
     keyword: str
     marketplace: str
     additional_params: dict[str, Any] = field(default_factory=dict)
+    effective_params: dict[str, Any] = field(default_factory=dict)
     intent_method: str = "rule"
     intent_reason: str = ""
     route: str = "qna"  # full_pipeline | tool | qna
@@ -146,13 +169,36 @@ _QA_ENTRIES: tuple[dict[str, str], ...] = (
         "zh": (
             "关键词研究来自 Amazon 搜索建议（Autocomplete），去重后分为核心词/长尾词/低竞争词。"
             "竞争度按词长启发式估算（词数 ≥5 低、≥3 中、其余高），搜索量与建议 CPC 为估算值而非平台真实数据；"
-            "ad 预算或需求验证前请用广告平台或关键词工具复核。联想词不可获取时显式降级，不使用预设词替代。"
+            "ad 预算或需求验证前请用广告平台或关键词工具复核。联想词不可获取时按 FR-009 使用预设扩展词兜底，"
+            "并明确标注「非实时搜索建议 · Low 置信度」，仅用于方向参考。"
         ),
         "en": (
             "Keyword research uses Amazon Autocomplete suggestions, deduplicated and grouped into core / "
             "long-tail / low-competition. Competition is a word-count heuristic (≥5 low, ≥3 medium, else "
             "high); search volume and suggested CPC are estimates, not platform data. Verify with ads or "
-            "keyword tools before budgeting. If suggestions are unavailable the stage degrades explicitly."
+            "keyword tools before budgeting. If suggestions are unavailable, FR-009 preset expansion words "
+            "are used as a labeled low-confidence fallback (not live search suggestions)."
+        ),
+    },
+    {
+        "id": "asin_sku",
+        "zh_pattern": r"\basin\b|\bsku\b|商品标识|库存编码|区别.{0,6}(asin|sku)",
+        "en_pattern": r"\basin\b.*\bsku\b|\bsku\b.*\basin\b|difference between asin",
+        "zh": (
+            "ASIN（Amazon Standard Identification Number）是 Amazon 平台为商品分配的唯一标识，"
+            "通常为 10 位字母数字（如 B0FPFZ7XFJ）；同一商品在不同站点、不同变体（颜色/尺寸）会有不同 ASIN，"
+            "它由平台生成，用于定位商品详情页、评论与排名。SKU（Stock Keeping Unit）是卖家自己定义的库存编码，"
+            "用于内部仓储、ERP、采购与 Listing 管理，可自由命名（如 TEE-RD-XL-2PACK），同一 ASIN 下可按 SKU 管理不同批次或组合。"
+            "举例：卖家卖一款宠物饮水机，平台给出 ASIN `B0FPFZ7XFJ`；卖家内部把它命名为 SKU `PET-FOUNT-2L-BLK`，"
+            "后来又上一个白色款，白色款是新的 ASIN，内部 SKU 可命名为 `PET-FOUNT-2L-WHT`。"
+        ),
+        "en": (
+            "ASIN is Amazon's unique 10-character product identifier (e.g. B0FPFZ7XFJ). The same product on "
+            "another marketplace or a different variation (color/size) has a different ASIN; it is assigned by "
+            "Amazon and identifies the detail page, reviews and rank. SKU is a seller-defined stock keeping unit "
+            "used internally for warehousing, ERP, purchasing and listing management (e.g. PET-FOUNT-2L-BLK). "
+            "Example: Amazon assigns ASIN B0FPFZ7XFJ to your pet fountain; you track it internally as SKU "
+            "PET-FOUNT-2L-BLK. A white variant gets a new ASIN, and you may give it SKU PET-FOUNT-2L-WHT."
         ),
     },
     {
@@ -160,16 +206,20 @@ _QA_ENTRIES: tuple[dict[str, str], ...] = (
         "zh_pattern": r"评论|评价|差评|痛点|卖点|情感|星级|好评|退货原因",
         "en_pattern": r"review|sentiment|rating distribution|pain point|star rating",
         "zh": (
-            "评论分析读取抽样商品详情页的星级分布（1–5 星百分比，按评论数加权）与 Amazon「Customers say」"
-            "摘要，情感比例为星级代理（4–5 星正面、3 星中性、1–2 星负面），卖点/痛点与改进建议来自关键词词典匹配。"
-            "原始逐条评论需要登录，未抓取也不绕过反爬；未命中词典不代表不存在问题，小样本结论置信度较低。"
+            "评论分析优先尝试抓取 Amazon 公开逐条评论页（星级 + 标题 + 正文 + 日期 + 是否验证购买），"
+            "情感按逐条评论星级汇总，卖点/痛点与改进建议按评论文本关键词词典匹配。"
+            "公开评论页常触发登录/风控拦截，本平台不绕过：未取得时显式降级为抽样商品详情页星级分布"
+            "（按评论数加权）与 Amazon「Customers say」摘要口径，并标注「非逐条评论」与拦截原因。"
+            "未命中词典不代表不存在问题，小样本结论置信度较低。"
         ),
         "en": (
-            "Review analysis uses star distribution from sampled product pages (1–5 stars, weighted by "
-            "review count) and Amazon 'Customers say' summaries; sentiment is a star proxy (4–5 positive, "
-            "3 neutral, 1–2 negative); pros/pains and improvements come from keyword lexicon matching. "
-            "Raw individual reviews require login and are not scraped. No lexicon hit means 'not detected', "
-            "not 'no issue'; conclusions from small samples have low confidence."
+            "Review analysis first attempts to fetch Amazon's public individual review pages (star rating, "
+            "title, body, date, verified purchase). Sentiment is aggregated from review stars and pros/pains "
+            "and improvements come from a text lexicon. Public review pages often hit login/bot checks and "
+            "the platform never bypasses them: when unavailable it degrades explicitly to the sampled product "
+            "pages' star distribution (weighted by review count) plus Amazon 'Customers say' summary, labeled "
+            "as non-review-level with the block reason. No lexicon hit means 'not detected', and small-sample "
+            "conclusions have low confidence."
         ),
     },
     {
@@ -178,14 +228,15 @@ _QA_ENTRIES: tuple[dict[str, str], ...] = (
         "en_pattern": r"supplier|1688|moq|wholesale|sourcing|factory",
         "zh": (
             "供应商寻源抓取 1688 频道页公开报价，按价格升序展示，字段含报价、起订量、回头率、已售与商品链接；"
-            "频道页不提供店铺评分、营收与联系方式，这些字段统一为 null 不编造。候选清单只是询价线索，"
-            "不代表资质、样品、质量、交期或知识产权审核通过。"
+            "频道页不提供店铺评分、营收与联系方式，这些字段统一为 null 不编造。FR-011 要求的 Alibaba 国际站"
+            "本期未接入，页面与报告均明确标注（不编造其数据）。候选清单只是询价线索，不代表资质、样品、质量、交期或知识产权审核通过。"
         ),
         "en": (
             "Supplier sourcing reads public 1688 channel-page quotes, sorted ascending by price, with MOQ, "
             "repurchase rate, sales text and product links. Shop ratings, revenue and contact details are "
-            "not available on the channel page and are left null rather than invented. Listings are leads "
-            "only and do not imply verified qualification, samples, quality, lead time or IP clearance."
+            "not available on the channel page and are left null rather than invented. The Alibaba "
+            "international site required by FR-011 is not integrated in this phase and is labeled as such. "
+            "Listings are leads only and do not imply verified qualification, samples, quality, lead time or IP clearance."
         ),
     },
     {
@@ -258,16 +309,20 @@ _QA_ENTRIES: tuple[dict[str, str], ...] = (
         "en_pattern": r"data source|how accurate|reliable|real.?time|sample size",
         "zh": (
             "数据来源：市场/竞品来自 Amazon 搜索结果页与抽样商品详情页；趋势来自 Google Trends；"
-            "关键词来自 Amazon Autocomplete；供应商来自 1688 频道页；利润来自内置规则表。"
-            "搜索量、CPC、预估月销、类目规模均为估算并已标注；原始逐条评论需登录未抓取。"
+            "关键词来自 Amazon Autocomplete（不可用时按 FR-009 预设扩展词兜底并标 Low）；"
+            "供应商来自 1688 频道页（Alibaba 本期未接入）；利润来自内置规则表；评论优先尝试公开逐条评论，"
+            "被登录/风控拦截时回退抽样详情页星级分布 + Customers say 摘要并标注。"
+            "搜索量、CPC、预估月销、类目规模均为估算并已标注。"
             "所有数据只读采集、不绕过反爬，失败时显式降级并写明原因。"
         ),
         "en": (
             "Sources: market/competitors from Amazon search result pages and sampled product detail pages; "
-            "trend from Google Trends; keywords from Amazon Autocomplete; suppliers from 1688 channel "
-            "pages; profit from the built-in rule table. Search volume, CPC, estimated monthly sales and "
-            "category size are estimates and labeled; raw individual reviews are not scraped. Collection "
-            "is read-only without anti-bot bypass, and failures degrade explicitly with reasons."
+            "trend from Google Trends; keywords from Amazon Autocomplete (FR-009 preset fallback labeled "
+            "Low when unavailable); suppliers from 1688 channel pages (Alibaba not integrated); profit from "
+            "the built-in rule table; reviews first attempt public individual review pages and fall back to "
+            "sampled star distribution + 'Customers say' summary when blocked, with labels. Search volume, "
+            "CPC, estimated monthly sales and category size are estimates. Collection is read-only without "
+            "anti-bot bypass, and failures degrade explicitly with reasons."
         ),
     },
     {
@@ -360,16 +415,49 @@ class ProductResearchRouter:
     # -------------------------------------------------------------- 请求构造
     def build_request(self, intent: IntentResult) -> ResearchRequest:
         extra = intent.additional_params or {}
+        unit_cost_usd, _meta = _convert_cost_usd(extra, self.fx_cny_per_usd)
         return ResearchRequest(
             keyword=intent.keyword,
             marketplace=intent.marketplace,
             timeframe=str(extra.get("timeframe") or "12m"),
             price_usd=str(extra.get("price_usd") or "29.99"),
-            unit_cost_usd=str(extra.get("unit_cost_usd") or "8.50"),
+            unit_cost_usd=unit_cost_usd,
             target_margin_pct=str(extra.get("target_margin_pct") or self.default_target_margin_pct),
             limit=int(extra.get("limit") or 20),
             fx_cny_per_usd=self.fx_cny_per_usd,
+            supplier_max_price_cny=(
+                str(extra["supplier_max_price_cny"])
+                if extra.get("supplier_max_price_cny") not in (None, "") else None
+            ),
+            supplier_max_moq=(
+                int(extra["supplier_max_moq"])
+                if extra.get("supplier_max_moq") not in (None, "") else None
+            ),
         )
+
+    def describe_effective_params(self, intent: IntentResult) -> dict[str, Any]:
+        """展示给用户的实际生效参数（含人民币成本折算与 1688 过滤条件）。"""
+        extra = intent.additional_params or {}
+        request = self.build_request(intent)
+        _, meta = _convert_cost_usd(extra, self.fx_cny_per_usd)
+        params: dict[str, Any] = {
+            "site": request.marketplace,
+            "keyword": request.keyword,
+            "price_usd": request.price_usd,
+            "unit_cost_usd": request.unit_cost_usd,
+            "target_margin_pct": request.target_margin_pct,
+            "limit": request.limit,
+            "timeframe": request.timeframe,
+        }
+        if meta.get("unit_cost_conversion"):
+            params["unit_cost_conversion"] = meta["unit_cost_conversion"]
+            params["unit_cost_cny"] = meta.get("unit_cost_cny")
+            params["fx_cny_per_usd"] = meta.get("fx_cny_per_usd")
+        if request.supplier_max_price_cny not in (None, ""):
+            params["supplier_max_price_cny"] = request.supplier_max_price_cny
+        if request.supplier_max_moq is not None:
+            params["supplier_max_moq"] = request.supplier_max_moq
+        return params
 
     # -------------------------------------------------------------- 路由
     def handle(self, text: str) -> RoutedResponse:
@@ -379,6 +467,12 @@ class ProductResearchRouter:
         intent = classify_intent(
             raw, default_marketplace=self.default_marketplace, llm=self.llm
         )
+        effective: dict[str, Any] = {}
+        if intent.intent == "full_pipeline" or intent.intent in TOOL_INTENTS:
+            try:
+                effective = self.describe_effective_params(intent)
+            except Exception:  # noqa: BLE001 - 参数展示失败不影响路由
+                effective = {}
         base: dict[str, Any] = {
             "raw_input": raw,
             "intent": intent.intent,
@@ -386,6 +480,7 @@ class ProductResearchRouter:
             "keyword": intent.keyword,
             "marketplace": intent.marketplace,
             "additional_params": dict(intent.additional_params),
+            "effective_params": effective,
             "intent_method": intent.method,
             "intent_reason": intent.reason,
         }

@@ -221,6 +221,44 @@ class FakeTrends:
         return self.payload
 
 
+class FakeReviews:
+    last_error = ""
+
+    def __init__(self, payloads=None, error=""):
+        self.payloads = payloads or {}
+        self.last_error = error
+        self.calls = 0
+
+    def fetch(self, asin, marketplace="US", max_reviews=5):
+        self.calls += 1
+        if self.last_error:
+            return None
+        items = self.payloads.get(asin)
+        if not items:
+            return None
+        return {
+            "asin": asin, "marketplace": marketplace,
+            "url": f"https://www.amazon.com/product-reviews/{asin}/",
+            "reviews": items[:max_reviews], "parsed_count": len(items[:max_reviews]),
+        }
+
+
+def sample_actual_reviews():
+    return [
+        {"asin": "B0PET001", "rating": "5.0", "title": "Super quiet", "text": "Very quiet pump and easy to clean.",
+         "date": "Reviewed on Nov 1, 2026", "verified": True, "helpful": None},
+        {"asin": "B0PET001", "rating": "4.0", "title": "Great value", "text": "Works well for cats, easy to assemble.",
+         "date": "Reviewed on Nov 3, 2026", "verified": True, "helpful": None},
+        {"asin": "B0PET001", "rating": "1.0", "title": "Pump stopped working",
+         "text": "The pump stopped working after two weeks and started leaking.", "date": "Reviewed on Oct 2, 2026",
+         "verified": True, "helpful": None},
+        {"asin": "B0PET002", "rating": "5.0", "title": "Cats love it", "text": "Cats love it, very quiet and easy to use.",
+         "date": "Reviewed on Sep 9, 2026", "verified": False, "helpful": None},
+        {"asin": "B0PET002", "rating": "3.0", "title": "Okay", "text": "Average, filter cost is a bit high.",
+         "date": "Reviewed on Aug 9, 2026", "verified": True, "helpful": None},
+    ]
+
+
 def _trend_payload(direction="up"):
     return {
         "direction": direction, "growth": 25.0 if direction == "up" else -25.0,
@@ -503,11 +541,15 @@ def test_full_pipeline_without_optional_sources_degrades_and_coverage():
     assert run.status == "COMPLETED" and len(run.stages) == 9
     assert [s.stage for s in run.stages] == list(STAGES)
     degraded = {s.stage for s in run.stages if s.degraded}
-    assert degraded == {"category", "keyword", "supplier"}
+    assert degraded == {"category", "supplier"}
     keyword = run.stage("keyword")
-    assert keyword.degraded is True and keyword.confidence == "Low" and keyword.data["keywords"] == []
+    # FR-009：未配置联想词爬虫时使用预设扩展词兜底，显式 Low 置信度（非实时数据）
+    assert keyword.status == "ok" and keyword.confidence == "Low"
+    assert keyword.data["fallback_used"] is True and keyword.data["keywords"]
+    assert "预设扩展词兜底" in keyword.source
     review = run.stage("review")
     assert review.data["text_analysis_status"] == "degraded"
+    assert review.data["review_text_status"] == "unavailable"
     score = run.stage("score").data
     assert score["covered_dimensions"] == 3 and score["total_dimensions"] == 5
     assert score["missing_dimensions"] == ["竞争", "供应链"]
@@ -516,7 +558,7 @@ def test_full_pipeline_without_optional_sources_degrades_and_coverage():
     assert "评论分析" in run.report_markdown and "缺评论文本" in run.report_markdown
     ev = {row["阶段"]: row["状态"] for row in run.evidence_table}
     assert ev["评论分析"] == "部分接入（文本洞察降级）"
-    assert ev["关键词研究"] == "显式降级"
+    assert ev["关键词研究"] == "已完成（预设词兜底）"
     assert all(set(["来源", "证据", "置信度", "数据更新时间"]).issubset(row) for row in run.evidence_table)
 
 
@@ -548,7 +590,7 @@ def test_full_pipeline_with_all_sources_no_degradation_and_five_dimensions():
     assert run2.stage("review").cached is True and run2.stage("competitor").cached is True
 
 
-def test_keyword_degrades_when_autocomplete_returns_empty():
+def test_keyword_fallback_preset_when_autocomplete_returns_empty():
     agent = ProductResearchAgent(
         amazon_source=FakeAmazon(), trends_source=FakeTrends(_trend_payload("up")),
         product_source=FakeProduct(), autocomplete_source=FakeAutocomplete([], error="429"),
@@ -556,8 +598,13 @@ def test_keyword_degrades_when_autocomplete_returns_empty():
     )
     run = agent.run(ResearchRequest(keyword="pet water fountain"))
     kw = run.stage("keyword")
-    assert kw.degraded is True and kw.confidence == "Low"
-    assert "429" in kw.missing_reason and kw.data["keywords"] == []
+    # FR-009：联想词不可用 → 预设扩展词兜底（Low、非实时、显式标注，原诊断保留）
+    assert kw.status == "ok" and kw.confidence == "Low"
+    assert kw.data["fallback_used"] is True
+    assert kw.data["keywords"] and kw.data["keywords"][0]["keyword"] == "pet water fountain"
+    assert kw.data["keywords"][1]["keyword"] == "pet water fountain filter"
+    assert "预设扩展词兜底" in kw.source and "非实时" in kw.data["fallback_note"]
+    assert "429" in kw.data["source_diagnostic"] and "429" in kw.evidence.evidence
 
 
 def test_trend_down_aborts_without_guessing_later_stages():
@@ -828,3 +875,285 @@ def test_run_tool_unknown_intent_returns_none_and_single_market_uses_cache():
     empty = ProductResearchAgent(amazon_source=FakeAmazon(products=[], error="403"), trends_source=FakeTrends(None))
     degraded = empty.run_tool("competitor", req)
     assert degraded.degraded is True and degraded.confidence == "Low"
+
+
+# ------------------------------------------------- 选品功能重建补充测试（评论/供应商/评分理由/报告/流式）
+def test_analyze_reviews_uses_actual_public_reviews_when_available():
+    res = analyze_reviews([], collected_reviews=sample_actual_reviews(), review_fetch_attempted=True)
+    assert res.status == "ok" and res.degraded is False
+    data = res.data
+    assert data["review_text_status"] == "ok" and data["review_fetch_attempted"] is True
+    assert data["collected_review_count"] == 5
+    assert data["review_samples"] == 5
+    assert data["avg_rating"] == "3.60"  # (5+4+1+5+3)/5
+    assert data["sentiment"] == {"positive": "60.00", "neutral": "20.00", "negative": "20.00"}
+    assert data["rating_distribution"]["5星"] == "40.00"
+    assert "实际抓取" in data["text_analysis_basis"]
+    labels_pro = {p["label"] for p in data["pros"]}
+    labels_pain = {p["label"] for p in data["pains"]}
+    assert "运行安静" in labels_pro and "易于清洁" in labels_pro
+    assert "水泵/电机故障" in labels_pain and "漏水/渗水" in labels_pain
+    assert any("水泵/电机故障" in s and "实际评论" in s for s in data["improvements"])
+    assert res.confidence == "Medium"
+
+
+def test_agent_review_fetch_blocked_falls_back_with_explicit_note():
+    agent = ProductResearchAgent(
+        amazon_source=FakeAmazon(), trends_source=FakeTrends(_trend_payload("up")),
+        product_source=FakeProduct(), autocomplete_source=FakeAutocomplete(),
+        supplier_source=FakeSupplier(),
+        reviews_source=FakeReviews(error="公开评论页被重定向到登录/风控页，未尝试绕过"),
+    )
+    run = agent.run(ResearchRequest(keyword="pet water fountain"))
+    review = run.stage("review")
+    assert review.data["review_fetch_attempted"] is True
+    assert review.data["review_text_status"] == "blocked"
+    assert "登录/风控" in review.data["review_fetch_note"]
+    assert review.data["collected_review_count"] == 0
+    assert "Customers say 摘要" in review.data["text_analysis_basis"]
+    assert "逐条评论未取得" in review.evidence.evidence
+
+
+def test_agent_review_fetch_success_uses_text_and_caches():
+    reviews = FakeReviews(payloads={
+        "B0PET001": sample_actual_reviews()[:3],
+        "B0PET002": sample_actual_reviews()[3:],
+    })
+    agent = ProductResearchAgent(
+        amazon_source=FakeAmazon(), trends_source=FakeTrends(_trend_payload("up")),
+        product_source=FakeProduct(), autocomplete_source=FakeAutocomplete(),
+        supplier_source=FakeSupplier(), reviews_source=reviews,
+    )
+    run = agent.run(ResearchRequest(keyword="pet water fountain"))
+    review = run.stage("review")
+    assert review.data["review_text_status"] == "ok"
+    assert review.data["collected_review_count"] == 5
+    assert "实际抓取" in review.data["text_analysis_basis"]
+    assert reviews.calls == 2
+    run2 = agent.run(ResearchRequest(keyword="pet water fountain"))
+    assert run2.stage("review").cached is True
+    assert reviews.calls == 2  # 6 小时缓存命中，不重复抓取
+
+
+def test_supplier_marks_alibaba_not_integrated_and_empty_after_filter():
+    rows = sample_1688_offers()
+    res = analyze_suppliers(rows, keyword="pet water fountain")
+    assert res.data["platforms"] == ["1688"]
+    assert res.data["unavailable_platforms"][0]["platform"] == "Alibaba"
+    assert "Alibaba" in res.data["field_gaps"] and "Alibaba" in res.evidence.evidence
+    empty = analyze_suppliers(rows, keyword="x", max_price_cny="1")
+    assert empty.status == "ok" and empty.data["supplier_count"] == 0
+    assert "无符合条件" in empty.data["empty_after_filter_note"]
+
+
+def test_score_stage_lists_dimension_reasons_and_report_has_all_sections():
+    agent = ProductResearchAgent(
+        amazon_source=FakeAmazon(), trends_source=FakeTrends(_trend_payload("up")),
+        product_source=FakeProduct(), autocomplete_source=FakeAutocomplete(),
+        supplier_source=FakeSupplier(),
+    )
+    run = agent.run(ResearchRequest(keyword="pet water fountain"))
+    score = run.stage("score").data
+    reasons = score["dimension_reasons"]
+    assert set(reasons) == {"demand", "trend", "competition", "profit", "supply"}
+    assert all(reasons.values())
+    assert "评论数中位数" in reasons["demand"]
+    assert "方向 up" in reasons["trend"]
+    assert "Top3 品牌集中度" in reasons["competition"]
+    assert "利润率" in reasons["profit"]
+    assert "1688 候选 3 家" in reasons["supply"]
+    assert score["decision_summary"].startswith("综合总分")
+
+    md = run.report_markdown
+    for heading in (
+        "## 执行摘要", "## 市场概览", "## 趋势分析", "## 类目穿透", "## 竞品分析", "## 评论洞察",
+        "## 关键词策略", "## 利润测算", "## 供应商信息", "## 综合评分与建议", "## 结论与证据表",
+        "## 关键假设（利润测算）", "## 下一步行动建议",
+    ):
+        assert heading in md, heading
+    assert "评分理由" in md and "首批资金占用估算" in md
+    assert "Alibaba 平台本期未接入" in md
+    assert "维度得分理由" in run.stage("score").evidence.evidence
+
+
+def test_stream_run_yields_stage_events_then_result():
+    agent = ProductResearchAgent(
+        amazon_source=FakeAmazon(), trends_source=FakeTrends(_trend_payload("up")),
+        product_source=FakeProduct(), autocomplete_source=FakeAutocomplete(),
+        supplier_source=FakeSupplier(),
+    )
+    events = list(agent.stream_run(ResearchRequest(keyword="pet water fountain")))
+    stage_events = [e for e in events if e["type"] == "stage"]
+    results = [e for e in events if e["type"] == "result"]
+    assert len(results) == 1 and results[0]["run"].status == "COMPLETED"
+    assert {e["stage"] for e in stage_events} == set(STAGES)
+    first_states = {}
+    for e in stage_events:
+        first_states.setdefault(e["stage"], e["state"])
+    assert first_states["market_overview"] == "running"
+    assert events[-1]["type"] == "result"
+
+
+# ------------------------------------------------- ERP customer-voice 评论与 supplier-quotes 报价
+def test_analyze_reviews_marks_erp_customer_voice_source_and_keeps_metadata():
+    reviews = [{
+        "asin": "SO-1", "sku": "SKT-OL-L", "platform": "Amazon", "store_name": "MIMI Apparel US",
+        "rating": 5, "title": "很好", "text": "Very quiet and easy to clean.",
+        "date": "2026-09-16", "verified": None, "helpful": None,
+    }]
+    res = analyze_reviews(
+        [], collected_reviews=reviews, review_fetch_note="ERP customer-voice 匹配评论 1 条",
+        review_fetch_attempted=True,
+        collected_review_source="ERP 商品评论（customer-voice，逐条评论）",
+    )
+    data = res.data
+    assert data["review_text_status"] == "ok" and data["collected_review_count"] == 1
+    assert data["review_source"] == "ERP 商品评论（customer-voice，逐条评论）"
+    assert "ERP 商品评论" in data["text_analysis_basis"]
+    assert data["collected_reviews"][0]["sku"] == "SKT-OL-L"
+    assert data["collected_reviews"][0]["platform"] == "Amazon"
+    assert "ERP 商品评论" in res.evidence.source
+    assert res.confidence == "Low"  # 1 条 < 5 条
+
+
+def test_analyze_suppliers_merges_erp_quotes_and_filters_currency_aware():
+    erp_quotes = [
+        {"quote_no": "Q-CNY-1", "supplier_code": "S1", "supplier_name": "甲", "sku": "SKU-A",
+         "product_name": "针织半身裙", "currency": "CNY", "unit_price": "35.00", "minimum_quantity": 100,
+         "minimum_amount": "3500.00", "lead_days": 6, "valid_from": "2026-01-01", "valid_to": "2026-12-31",
+         "enabled": True, "version": 2, "status": "effective"},
+        {"quote_no": "Q-CNY-HIGH", "supplier_code": "S2", "supplier_name": "乙", "sku": "SKU-A",
+         "currency": "CNY", "unit_price": "80.00", "minimum_quantity": 50, "enabled": True, "version": 1},
+        {"quote_no": "Q-USD-1", "supplier_code": "S3", "supplier_name": "丙", "sku": "SKU-A",
+         "currency": "USD", "unit_price": "6.00", "minimum_quantity": 200, "enabled": True, "version": 1},
+    ]
+    res = analyze_suppliers(
+        [], keyword="针织半身裙", max_price_cny="50", max_moq=250,
+        erp_quotes=erp_quotes, erp_quote_note="ERP supplier-quotes 匹配报价 3 条",
+    )
+    assert res.status == "ok" and res.degraded is False
+    data = res.data
+    assert data["supplier_count"] == 0 and data["erp_quote_count"] == 2
+    assert data["erp_quote_filtered_out"] == 1  # CNY 80 > 50 被筛除
+    assert {q["quote_no"] for q in data["erp_quotes"]} == {"Q-CNY-1", "Q-USD-1"}
+    assert data["erp_quotes"][0]["quote_no"] == "Q-CNY-1"  # CNY 优先
+    assert data["erp_quotes"][0]["lead_days"] == 6 and data["erp_quotes"][0]["minimum_amount"] == "3500.00"
+    assert "USD" in data["currency_note"] and "不按汇率换算" not in data["note"]
+    assert "ERP supplier-quotes" in res.source and "Alibaba" in res.evidence.evidence
+    assert "ERP supplier-quotes" in data["note"] or "ERP 已登记" in data["note"]
+
+
+def test_agent_uses_erp_reviews_and_erp_quotes_before_fallbacks():
+    class FakeErpData:
+        last_error = None
+        last_review_meta = {"matched_skus": ["SKT-OL-L"], "scanned": 20, "total": 20, "truncated": False}
+        last_quote_meta = {"skus_queried": ["SKT-OL-L"], "skus_truncated": False}
+
+        def __init__(self):
+            self.review_calls = 0
+            self.quote_calls = 0
+
+        def fetch_reviews(self, keyword, marketplace="US", max_reviews=5):
+            self.review_calls += 1
+            return {
+                "reviews": [{
+                    "asin": "SO-1", "sku": "SKT-OL-L", "platform": "Amazon",
+                    "rating": 5, "title": "Great", "text": "Very quiet and easy to clean.",
+                    "date": "2026-09-16", "verified": None, "helpful": None,
+                }],
+                "matched_skus": ["SKT-OL-L"], "scanned": 20, "total": 20, "truncated": False,
+            }
+
+        def fetch_supplier_quotes(self, keyword, max_quotes=20):
+            self.quote_calls += 1
+            return [{
+                "quote_no": "Q-1", "supplier_code": "S1", "supplier_name": "甲", "sku": "SKT-OL-L",
+                "product_name": "针织半身裙", "currency": "CNY", "unit_price": "35.00",
+                "minimum_quantity": 100, "minimum_amount": "3500.00", "lead_days": 6,
+                "valid_from": "2026-01-01", "valid_to": "2026-12-31", "enabled": True,
+                "version": 2, "status": "effective",
+            }]
+
+    erp = FakeErpData()
+    agent = ProductResearchAgent(
+        amazon_source=FakeAmazon(), trends_source=FakeTrends(_trend_payload("up")),
+        product_source=FakeProduct(), autocomplete_source=FakeAutocomplete(),
+        supplier_source=FakeSupplier(), reviews_source=FakeReviews(error="公开评论页被拦截"),
+        erp_data=erp,
+    )
+    run = agent.run(ResearchRequest(keyword="针织半身裙"))
+    review = run.stage("review")
+    assert review.data["review_text_status"] == "ok"
+    assert "ERP 商品评论" in review.data["review_source"]
+    assert "ERP customer-voice 匹配评论 1 条" in (review.data["review_fetch_note"] or "")
+    assert review.data["collected_reviews"][0]["sku"] == "SKT-OL-L"
+    supplier = run.stage("supplier")
+    assert supplier.data["erp_quote_count"] == 1
+    assert supplier.data["erp_quote_note"].startswith("ERP supplier-quotes 匹配报价 1 条")
+    assert "supplier-quotes" in supplier.source
+    assert "ERP 已登记报价" in run.report_markdown
+    supplier_row = next(row for row in run.evidence_table if row["阶段"] == "供应商寻源")
+    assert "ERP supplier-quotes 报价 1 条" in supplier_row["证据"]
+
+    # 6 小时缓存：第二次运行不重复请求 ERP 评论/报价
+    run2 = agent.run(ResearchRequest(keyword="针织半身裙"))
+    assert run2.stage("review").cached is True
+    assert erp.review_calls == 1 and erp.quote_calls == 1
+
+
+def test_agent_erp_review_no_match_falls_back_and_records_both_reasons():
+    class NoMatchErp:
+        last_error = "ERP 商品主数据未匹配到关键词「pet water fountain」"
+        last_review_meta = {}
+        last_quote_meta = {}
+
+        def fetch_reviews(self, keyword, marketplace="US", max_reviews=5):
+            return None
+
+        def fetch_supplier_quotes(self, keyword, max_quotes=20):
+            return None
+
+    agent = ProductResearchAgent(
+        amazon_source=FakeAmazon(), trends_source=FakeTrends(_trend_payload("up")),
+        product_source=FakeProduct(), autocomplete_source=FakeAutocomplete(),
+        supplier_source=FakeSupplier(),
+        reviews_source=FakeReviews(error="公开评论页被重定向到登录/风控页，未尝试绕过"),
+        erp_data=NoMatchErp(),
+    )
+    run = agent.run(ResearchRequest(keyword="pet water fountain"))
+    review = run.stage("review")
+    assert review.data["review_text_status"] == "blocked"
+    note = review.data["review_fetch_note"] or ""
+    assert "ERP customer-voice" in note and "登录/风控" in note
+    supplier = run.stage("supplier")
+    assert supplier.status == "ok" and supplier.data["supplier_count"] == 3
+    assert supplier.data["erp_quote_count"] == 0
+    assert "ERP supplier-quotes" in (supplier.data.get("erp_quote_error") or "")
+
+
+def test_agent_supplier_stage_ok_with_only_erp_quotes_when_1688_empty():
+    class QuoteOnlyErp:
+        last_error = None
+        last_review_meta = {}
+        last_quote_meta = {"skus_queried": ["SKU-A"], "skus_truncated": False}
+
+        def fetch_reviews(self, keyword, marketplace="US", max_reviews=5):
+            return None
+
+        def fetch_supplier_quotes(self, keyword, max_quotes=20):
+            return [{
+                "quote_no": "Q-9", "supplier_code": "S9", "supplier_name": "甲", "sku": "SKU-A",
+                "currency": "CNY", "unit_price": "39.00", "minimum_quantity": 24, "lead_days": 7,
+                "enabled": True, "version": 1, "status": "effective",
+            }]
+
+    agent = ProductResearchAgent(
+        amazon_source=FakeAmazon(), trends_source=FakeTrends(_trend_payload("up")),
+        product_source=FakeProduct(), autocomplete_source=FakeAutocomplete(),
+        supplier_source=FakeSupplier(offers=[], error="1688 风控"),
+        erp_data=QuoteOnlyErp(),
+    )
+    stage = agent.run_tool("supplier", ResearchRequest(keyword="针织半身裙"))
+    assert stage is not None and stage.status == "ok" and stage.degraded is False
+    assert stage.data["supplier_count"] == 0 and stage.data["erp_quote_count"] == 1
+    assert "1688 频道页未返回" in stage.data["note"]

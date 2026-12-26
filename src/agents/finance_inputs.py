@@ -6,7 +6,7 @@
 - /exchange-rates（当前/未来汇率配置，仅展示，不回填历史订单）；
 - /exchange-rates/history（逐单历史汇率证据，按 order_sn 查询）；
 - /accounts-receivable（按 order_sn 逐单查询；实测 limit 上限 100）；
-- /commercial-invoices（仅 status 汇总，void 不计入有效结算；不支持按订单号筛选）；
+- /commercial-invoices（status 汇总；并可按 source_resource=sales-orders + source_id 逐单查询，已实测可用）；
 - /sales-returns（退款单按 order_id 查询退货单与 refund_view）；
 - /accounts-payable（应付参考查询，不参与销售结算对账）；
 - /ad-traffic（店铺/活动级广告，单 SKU 不摊入 → 扣费范围表标「未扣」）。
@@ -36,6 +36,7 @@ ERP_MAX_ORDERS_DEFAULT = 200
 ERP_MAX_ORDERS_LIMIT = 500
 ERP_AR_QUERY_LIMIT = 10
 ERP_RETURNS_PAGE_LIMIT = 20
+ERP_INVOICE_QUERY_LIMIT = 20
 
 
 def _coerce_date(value: Any) -> date:
@@ -63,6 +64,8 @@ class FinanceInputs:
     fx_history: dict[str, dict[str, Any]] = field(default_factory=dict)
     fx_history_errors: dict[str, str] = field(default_factory=dict)
     returns_by_order_id: dict[str, tuple[dict[str, Any], ...]] = field(default_factory=dict)
+    invoices_by_order_id: dict[str, tuple[dict[str, Any], ...]] = field(default_factory=dict)
+    invoice_errors: dict[str, str] = field(default_factory=dict)
     report_profit: dict[str, Any] | None = None
     report_error: str | None = None
     exchange_rates_config: dict[str, Any] | None = None
@@ -161,6 +164,33 @@ _DEMO_RECEIVABLES: dict[str, tuple[dict[str, Any], ...]] = {
     ),
 }
 
+_DEMO_INVOICES: dict[str, tuple[dict[str, Any], ...]] = {
+    "9001": (
+        {
+            "id": 910001, "invoice_no": "CI-S-DEMO-0001", "document_type": "commercial_invoice",
+            "source_resource": "sales-orders", "source_id": 9001, "direction": "sales",
+            "source_order_no": "SO-DEMO-0001", "currency": "USD", "amount": "100.00",
+            "status": "confirmed", "issue_date": "2026-01-10", "version": 2,
+        },
+    ),
+    "9002": (
+        {
+            "id": 910002, "invoice_no": "CI-S-DEMO-0002", "document_type": "commercial_invoice",
+            "source_resource": "sales-orders", "source_id": 9002, "direction": "sales",
+            "source_order_no": "SO-DEMO-0002", "currency": "USD", "amount": "50.00",
+            "status": "draft", "issue_date": "2026-01-12", "version": 1,
+        },
+    ),
+    "9003": (
+        {
+            "id": 910003, "invoice_no": "CI-S-DEMO-0003", "document_type": "commercial_invoice",
+            "source_resource": "sales-orders", "source_id": 9003, "direction": "sales",
+            "source_order_no": "SO-DEMO-0003", "currency": "USD", "amount": "40.00",
+            "status": "void", "issue_date": "2026-01-15", "version": 2,
+        },
+    ),
+}
+
 _DEMO_EXTRA_RECEIVABLE: dict[str, Any] = {
     "id": 900199, "source_resource": "sales-orders", "order_sn": "SO-DEMO-EXT-01", "counterparty": "Demo Buyer EXT",
     "currency": "USD", "ordered_amount": "30.00", "due_amount": "30.00", "recorded_paid": None,
@@ -221,6 +251,7 @@ def build_demo_finance_inputs() -> FinanceInputs:
         extra_receivables=(_DEMO_EXTRA_RECEIVABLE,),
         fx_history=fx_history,
         returns_by_order_id={"9003": (return_,)},
+        invoices_by_order_id=_DEMO_INVOICES,
         report_profit=report,
         exchange_rates_config={
             "items": [{
@@ -237,6 +268,7 @@ def build_demo_finance_inputs() -> FinanceInputs:
                 "一笔退款单（SO-DEMO-0003）→ 利润桥计入净销售扣减；结算对账分流单独核对",
                 "一笔缺 economics（SO-DEMO-0004）→ 不按 0 成本、不计算预期，列待补明细",
                 "应收：SO-DEMO-0001 diff=+5.00（应收少记，mismatch 待核实）、SO-DEMO-0002 对平、SO-DEMO-EXT-01 有结算无预期",
+                "发票（合成）：SO-DEMO-0001 confirmed 100.00 一致；SO-DEMO-0002 仅草稿（未确认）；SO-DEMO-0003 已作废；SO-DEMO-0004 无 economics 未核对",
                 "报表口径（合成）：净结算 135 / 费用 15 / 售出成本 15 / 贡献利润 120，与订单复算一致（缺明细 1 单）",
             ],
         },
@@ -295,9 +327,12 @@ def build_erp_finance_inputs(
     fx_history_errors: dict[str, str] = {}
     returns_by_order_id: dict[str, tuple[dict[str, Any], ...]] = {}
     returns_errors: dict[str, str] = {}
+    invoices_by_order_id: dict[str, tuple[dict[str, Any], ...]] = {}
+    invoice_errors: dict[str, str] = {}
     ar_requests = 0
     history_requests = 0
     returns_requests = 0
+    invoice_requests = 0
 
     for order in orders:
         sn = _trim_text(order.get("order_sn"))
@@ -320,6 +355,24 @@ def build_erp_finance_inputs(
                     fx_history[sn] = hist_items[0]
             except ERPError as exc:
                 fx_history_errors[sn] = _error_text(exc)
+
+        if order.get("id") is not None:
+            invoice_requests += 1
+            oid = str(order.get("id"))
+            try:
+                raw_inv = erp.query_raw(
+                    "commercial_invoices",
+                    {
+                        "source_resource": "sales-orders",
+                        "source_id": order.get("id"),
+                        "limit": ERP_INVOICE_QUERY_LIMIT,
+                    },
+                )
+                invoices_by_order_id[oid] = tuple(
+                    dict(x) for x in (raw_inv.get("items") or []) if isinstance(x, Mapping)
+                )
+            except ERPError as exc:
+                invoice_errors[oid] = _error_text(exc)
 
         refund_raw = econ.get("refund_cents") if isinstance(econ, Mapping) else None
         is_refund = False
@@ -383,7 +436,7 @@ def build_erp_finance_inputs(
         except ERPError:
             invoice_totals[status_value] = None
 
-    query_count = pages + ar_requests + history_requests + returns_requests + extra_requests
+    query_count = pages + ar_requests + history_requests + returns_requests + extra_requests + invoice_requests
     query_count += (1 if include_report else 0) + 1 + 3
 
     evidence: dict[str, Any] = {
@@ -408,6 +461,9 @@ def build_erp_finance_inputs(
         "fx_history_errors": fx_history_errors,
         "returns_orders": len(returns_by_order_id),
         "returns_errors": returns_errors,
+        "invoice_queried_orders": invoice_requests,
+        "invoice_orders_with_records": sum(1 for v in invoices_by_order_id.values() if v),
+        "invoice_errors": invoice_errors,
         "report_source_count": (report_profit or {}).get("source_count") if isinstance(report_profit, Mapping) else None,
         "report_error": report_error,
         "exchange_rates_error": rates_error,
@@ -417,7 +473,7 @@ def build_erp_finance_inputs(
             "accounts-receivable / accounts-payable 实测 limit 上限 100（101 返回 400 分页参数越界）；按 order_sn 逐单查询",
             "应收记录无期间字段：周期按订单归属月归属，无法独立验证跨期",
             "应收/应付列表不做全量扫描（total 约 115 万 / 1565）；「有结算无预期」需通过额外单号或演示金样覆盖",
-            "commercial-invoices 不支持按订单号筛选（仅 status/limit/offset）；仅做状态汇总（void 不计入有效结算），未做逐单发票匹配",
+            "commercial-invoices 实测支持 source_resource=sales-orders + source_id 按订单 ID 逐单查询（OpenAPI v5.1.0 / 2026-12-26 实测）；void 不计有效结算，发票一致不等于已收款",
             "sales-orders.economics 仅部分订单返回：缺失订单不按 0 成本/0 预期计算，列待补明细",
             "sales-report metrics 为展示型字符串，仅作口径对照；金额计算以订单 economics 明细为准",
         ],
@@ -440,6 +496,8 @@ def build_erp_finance_inputs(
         fx_history=fx_history,
         fx_history_errors=fx_history_errors,
         returns_by_order_id=returns_by_order_id,
+        invoices_by_order_id=invoices_by_order_id,
+        invoice_errors=invoice_errors,
         report_profit=report_profit,
         report_error=report_error,
         exchange_rates_config=rates_config,

@@ -8,6 +8,7 @@ import src.config as config_module
 from src.adapters.amazon_autocomplete import AmazonAutocompleteCrawler
 from src.adapters.amazon_crawler import AmazonSearchCrawler
 from src.adapters.amazon_product import AmazonProductCrawler
+from src.adapters.amazon_reviews import AmazonReviewsCrawler
 from src.adapters.google_trends import GoogleTrendsProvider
 from src.adapters.supplier_1688 import Alibaba1688Crawler
 from tests.test_product_research import (
@@ -71,6 +72,22 @@ def test_default_home_and_navigation_scope():
     for key in ("home-goto-supply", "home-goto-research", "home-goto-finance",
                 "home-quick-supply", "home-quick-research", "home-quick-finance", "home-quick-approval"):
         assert any(b.key == key for b in at.button), key
+
+
+def test_home_quick_jump_buttons_switch_page_without_exception():
+    # 回归：页面内跳转不能在 radio 实例化后写 nav-page，否则抛 StreamlitWidgetAlreadyInstantiatedError
+    at = _app()
+    at.button(key="home-quick-supply").click().run()
+    assert not at.exception
+    assert at.radio(key="nav-page").value == "智能供应链 Agent"
+    at.radio(key="nav-page").set_value("工作台首页").run()
+    at.button(key="home-goto-finance").click().run()
+    assert not at.exception
+    assert at.radio(key="nav-page").value == "财务对账 Agent"
+    at.radio(key="nav-page").set_value("工作台首页").run()
+    at.button(key="home-quick-approval").click().run()
+    assert not at.exception
+    assert at.radio(key="nav-page").value == "审批中心"
 
 
 def test_system_page_renders_without_exception():
@@ -146,6 +163,10 @@ def test_finance_recon_tab_runs_demo_and_history_tab():
     assert _df_has(at, "SO-DEMO-0001") and _df_has(at, "应收少记") and _df_has(at, "待核实")
     assert _df_has(at, "SO-DEMO-0003") and _df_has(at, "退款记录一致")
     assert _df_has(at, "SO-DEMO-0004") and _df_has(at, "缺 economics")
+    # 商业发票逐单匹配区块：confirmed 一致 / 草稿未确认
+    assert any("商业发票逐单匹配" in md.value for md in at.markdown)
+    assert _df_has(at, "CI-S-DEMO-0001") and _df_has(at, "已确认发票一致")
+    assert _df_has(at, "CI-S-DEMO-0002") and _df_has(at, "仅有草稿发票")
     assert any(d.key == "fin-download-recon" for d in at.get("download_button"))
 
     # 利润桥也跑一次 → 历史记录 ≥2 → 同参数重跑给出回刷对比
@@ -182,8 +203,27 @@ def test_replenishment_page_runs_demo_and_approval_flow():
     assert any("EXECUTED_LOCAL" in s.value for s in at.metric or [])
 
 
+def _patch_erp_selection_offline(monkeypatch):
+    """离线测试默认让 ERP 选品数据源返回空（避免真实访问 ERP）；需要验证 ERP 接入的测试单独注入 Fake。"""
+    from src.adapters.erp_selection_data import ErpSelectionData
+
+    def _no_reviews(self, keyword, marketplace="US", max_reviews=5):
+        self.last_error = "测试桩：ERP 评论离线"
+        self.last_review_meta = {}
+        return None
+
+    def _no_quotes(self, keyword, max_quotes=20):
+        self.last_error = "测试桩：ERP 报价离线"
+        self.last_quote_meta = {}
+        return None
+
+    monkeypatch.setattr(ErpSelectionData, "fetch_reviews", _no_reviews)
+    monkeypatch.setattr(ErpSelectionData, "fetch_supplier_quotes", _no_quotes)
+
+
 def test_product_research_page_runs_nine_steps_offline(monkeypatch):
     """AppTest 会 exec 脚本，故在适配器类层面打桩，彻底隔离外网。"""
+    _patch_erp_selection_offline(monkeypatch)
     products = FakeAmazon().products
     fp, fa, fs = FakeProduct(), FakeAutocomplete(), FakeSupplier()
     monkeypatch.setattr(
@@ -205,6 +245,10 @@ def test_product_research_page_runs_nine_steps_offline(monkeypatch):
     monkeypatch.setattr(
         Alibaba1688Crawler, "search",
         lambda self, keyword, max_results=20: fs.search(keyword, max_results),
+    )
+    monkeypatch.setattr(
+        AmazonReviewsCrawler, "fetch",
+        lambda self, asin, marketplace="US", max_reviews=5: None,
     )
     at = _app()
     at.radio(key="nav-page").set_value("选品分析 Agent").run()
@@ -313,6 +357,7 @@ def test_supply_chain_audit_tab_filters_and_policy_version_flow():
 
 
 def _patch_selection_sources(monkeypatch, *, trend="up"):
+    _patch_erp_selection_offline(monkeypatch)
     products = FakeAmazon().products
     fp, fa, fs = FakeProduct(), FakeAutocomplete(), FakeSupplier()
     monkeypatch.setattr(
@@ -334,6 +379,10 @@ def _patch_selection_sources(monkeypatch, *, trend="up"):
     monkeypatch.setattr(
         Alibaba1688Crawler, "search",
         lambda self, keyword, max_results=20: fs.search(keyword, max_results),
+    )
+    monkeypatch.setattr(
+        AmazonReviewsCrawler, "fetch",
+        lambda self, asin, marketplace="US", max_reviews=5: None,
     )
 
 
@@ -502,3 +551,164 @@ def test_global_audit_records_filters_ledger_and_exports():
     assert not at.exception
     ledger_metrics = [(m.label, m.value) for m in at.metric]
     assert ("命中 / 全部记录", "1/1") in ledger_metrics
+
+
+# ------------------------------------------------- 选品页面重建（11 问题/参数/口径展示）
+def test_selection_chat_preset_questions_fill_and_route_supplier_with_filters(monkeypatch):
+    _patch_selection_sources(monkeypatch)
+    at = _app()
+    at.radio(key="nav-page").set_value("选品分析 Agent").run()
+    assert not at.exception
+    options = list(at.selectbox(key="pr-chat-preset").options)
+    assert len(options) == 11
+    assert "1. 完整调研" in options[0] and "11. 通用问答" in options[10]
+    at.selectbox(key="pr-chat-preset").set_value(options[7]).run()
+    at.button(key="pr-chat-fill").click().run()
+    assert not at.exception
+    assert "1688" in at.text_area(key="pr-chat-input").value
+    at.button(key="pr-chat-run").click().run()
+    assert not at.exception
+    assert any("单工具查询" in m.value for m in at.markdown)
+    assert any("供应商寻源" in e.label for e in at.expander)
+    assert any("实际生效参数" in c.value and "supplier_max_price_cny" in c.value for c in at.caption)
+    assert any("Alibaba 国际站（本期未接入" in c.value for c in at.caption)
+
+
+def test_selection_chat_cny_cost_and_asin_sku_questions(monkeypatch):
+    _patch_selection_sources(monkeypatch)
+    at = _app()
+    at.radio(key="nav-page").set_value("选品分析 Agent").run()
+
+    at.text_area(key="pr-chat-input").set_value(
+        "宠物饮水机采购成本为 40 元人民币，在亚马逊美国站售价 29.99 美元，扣除佣金、物流和 FBA 费用后，净利润是多少？"
+    ).run()
+    at.button(key="pr-chat-run").click().run()
+    assert not at.exception
+    assert any("单工具查询" in m.value for m in at.markdown)
+    assert any("实际生效参数" in c.value and "unit_cost_conversion" in c.value for c in at.caption)
+
+    at.text_area(key="pr-chat-input").set_value("亚马逊的 ASIN 和 SKU 有什么区别？请举例说明。").run()
+    at.button(key="pr-chat-run").click().run()
+    assert not at.exception
+    assert any("唯一标识" in m.value and "库存编码" in m.value for m in at.markdown)
+
+
+def test_selection_pipeline_shows_review_fallback_note_and_score_reasons(monkeypatch):
+    _patch_selection_sources(monkeypatch)
+    at = _app()
+    at.radio(key="nav-page").set_value("选品分析 Agent").run()
+    at.button(key="pr-fill-example").click().run()
+    assert not at.exception
+    at.button(key="pr-run").click().run()
+    assert not at.exception
+    # 逐条评论未取得时明确提示回退口径
+    assert any("逐条公开评论未取得" in w.value for w in at.warning)
+    # 评分表包含各维度得分理由
+    assert _df_has(at, "评分理由") and _df_has(at, "评论数中位数")
+    # 供应商寻源标明 Alibaba 本期未接入
+    assert any("Alibaba 国际站（本期未接入" in c.value for c in at.caption)
+
+
+# ------------------------------------------------- 选品页面重建（11 问题/参数/口径展示）
+def test_selection_chat_preset_questions_fill_and_route_supplier_with_filters(monkeypatch):
+    _patch_selection_sources(monkeypatch)
+    at = _app()
+    at.radio(key="nav-page").set_value("选品分析 Agent").run()
+    assert not at.exception
+    options = list(at.selectbox(key="pr-chat-preset").options)
+    assert len(options) == 11
+    assert "1. 完整调研" in options[0] and "11. 通用问答" in options[10]
+    at.selectbox(key="pr-chat-preset").set_value(options[7]).run()
+    at.button(key="pr-chat-fill").click().run()
+    assert not at.exception
+    assert "1688" in at.text_area(key="pr-chat-input").value
+    at.button(key="pr-chat-run").click().run()
+    assert not at.exception
+    assert any("单工具查询" in m.value for m in at.markdown)
+    assert any("供应商寻源" in e.label for e in at.expander)
+    assert any("实际生效参数" in c.value and "supplier_max_price_cny" in c.value for c in at.caption)
+    assert any("Alibaba 国际站（本期未接入" in c.value for c in at.caption)
+
+
+def test_selection_chat_cny_cost_and_asin_sku_questions(monkeypatch):
+    _patch_selection_sources(monkeypatch)
+    at = _app()
+    at.radio(key="nav-page").set_value("选品分析 Agent").run()
+
+    at.text_area(key="pr-chat-input").set_value(
+        "宠物饮水机采购成本为 40 元人民币，在亚马逊美国站售价 29.99 美元，扣除佣金、物流和 FBA 费用后，净利润是多少？"
+    ).run()
+    at.button(key="pr-chat-run").click().run()
+    assert not at.exception
+    assert any("单工具查询" in m.value for m in at.markdown)
+    assert any("实际生效参数" in c.value and "unit_cost_conversion" in c.value for c in at.caption)
+
+    at.text_area(key="pr-chat-input").set_value("亚马逊的 ASIN 和 SKU 有什么区别？请举例说明。").run()
+    at.button(key="pr-chat-run").click().run()
+    assert not at.exception
+    assert any("唯一标识" in m.value and "库存编码" in m.value for m in at.markdown)
+
+
+def test_selection_pipeline_shows_review_fallback_note_and_score_reasons(monkeypatch):
+    _patch_selection_sources(monkeypatch)
+    at = _app()
+    at.radio(key="nav-page").set_value("选品分析 Agent").run()
+    at.button(key="pr-fill-example").click().run()
+    assert not at.exception
+    at.button(key="pr-run").click().run()
+    assert not at.exception
+    # 逐条评论未取得时明确提示回退口径
+    assert any("逐条公开评论未取得" in w.value for w in at.warning)
+    # 评分表包含各维度得分理由
+    assert _df_has(at, "评分理由") and _df_has(at, "评论数中位数")
+    # 供应商寻源标明 Alibaba 本期未接入
+    assert any("Alibaba 国际站（本期未接入" in c.value for c in at.caption)
+
+
+def test_selection_pipeline_shows_erp_customer_voice_and_supplier_quotes(monkeypatch, tmp_path):
+    from src.adapters.erp_selection_data import ErpSelectionData
+
+    _patch_selection_sources(monkeypatch)
+    # 该用例需要页面装配 ERP 选品数据源：仅给凭据占位，所有 ERP 选品方法已打桩，不发起真实请求
+    monkeypatch.setattr(
+        config_module, "load_settings",
+        lambda *a, **k: config_module.Settings(
+            state_dir=tmp_path, erp_app_id="test-id", erp_app_secret="test-secret",
+        ),
+    )
+
+    def _reviews(self, keyword, marketplace="US", max_reviews=5):
+        self.last_error = None
+        self.last_review_meta = {"matched_skus": ["SKT-OL-L"], "scanned": 20, "total": 20, "truncated": False}
+        return {
+            "reviews": [{
+                "asin": "SO-ERP-1", "sku": "SKT-OL-L", "platform": "Amazon",
+                "rating": 5, "title": "很好", "text": "Very quiet pump and easy to clean.",
+                "date": "2026-09-16", "verified": None, "helpful": None,
+            }],
+            "matched_skus": ["SKT-OL-L"], "scanned": 20, "total": 20, "truncated": False,
+        }
+
+    def _quotes(self, keyword, max_quotes=20):
+        self.last_error = None
+        self.last_quote_meta = {"skus_queried": ["SKT-OL-L"], "skus_truncated": False}
+        return [{
+            "quote_no": "Q-ERP-1", "supplier_code": "S1", "supplier_name": "甲", "sku": "SKT-OL-L",
+            "product_name": "针织半身裙", "currency": "CNY", "unit_price": "35.00",
+            "minimum_quantity": 100, "minimum_amount": "3500.00", "lead_days": 6,
+            "valid_from": "2026-01-01", "valid_to": "2026-12-31", "enabled": True,
+            "version": 2, "status": "effective",
+        }]
+
+    monkeypatch.setattr(ErpSelectionData, "fetch_reviews", _reviews)
+    monkeypatch.setattr(ErpSelectionData, "fetch_supplier_quotes", _quotes)
+    at = _app()
+    at.radio(key="nav-page").set_value("选品分析 Agent").run()
+    at.button(key="pr-run").click().run()
+    assert not at.exception
+    assert any("ERP 商品评论" in s.value for s in at.success)
+    assert any("ERP supplier-quotes" in c.value for c in at.caption)
+    assert _df_has(at, "SO-ERP-1") and _df_has(at, "Q-ERP-1")
+    assert any(
+        "ERP 报价状态" in c.value and "effective 1 条" in c.value for c in at.caption
+    )

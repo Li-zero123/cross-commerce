@@ -24,6 +24,7 @@ from src.repositories.snapshot import TTLCache
 from src.rules.product_research import (
     STAGES,
     STAGE_LABELS,
+    Evidence,
     StageResult,
     analyze_competitors,
     analyze_keywords,
@@ -33,10 +34,11 @@ from src.rules.product_research import (
     analyze_trend,
     build_category_tree,
     build_research_report,
+    build_score_stage,
     compute_profit,
     degraded_stage,
     derive_dimension_scores,
-    score_product,
+    preset_keyword_suggestions,
     should_abort_on_profit,
     should_abort_on_trend,
 )
@@ -74,6 +76,26 @@ class GoogleTrendsPort(Protocol):
     def fetch(self, keyword: str, marketplace: str = "US", timeframe: str = "12m") -> dict[str, Any] | None: ...
 
 
+class AmazonReviewsPort(Protocol):
+    last_error: str
+
+    def fetch(self, asin: str, marketplace: str = "US", max_reviews: int = 5) -> dict[str, Any] | None: ...
+
+
+class ErpSelectionDataPort(Protocol):
+    """ERP 选品只读数据端口（customer-voice 评论 + supplier-quotes 报价）。"""
+
+    last_error: str | None
+
+    def fetch_reviews(
+        self, keyword: str, marketplace: str = "US", max_reviews: int = 5
+    ) -> dict[str, Any] | None: ...
+
+    def fetch_supplier_quotes(
+        self, keyword: str, max_quotes: int = 20
+    ) -> list[dict[str, Any]] | None: ...
+
+
 @dataclass(frozen=True)
 class ResearchRequest:
     keyword: str
@@ -91,6 +113,7 @@ class ResearchRequest:
     supplier_max_price_cny: Decimal | str | None = None
     supplier_max_moq: int | None = None
     fx_cny_per_usd: Decimal | str = "7.1"
+    max_reviews: int = 5
 
     def __post_init__(self) -> None:
         if not (self.keyword or "").strip():
@@ -105,6 +128,8 @@ class ResearchRequest:
             raise ValueError("supplier_max_results 必须为正")
         if self.supplier_max_moq is not None and self.supplier_max_moq < 0:
             raise ValueError("supplier_max_moq 不能为负")
+        if self.max_reviews < 0:
+            raise ValueError("max_reviews 不能为负")
 
 
 @dataclass(frozen=True)
@@ -128,6 +153,8 @@ class ResearchRun:
         def _label(s: StageResult) -> str:
             if s.degraded:
                 return "显式降级"
+            if s.status == "ok" and s.data.get("fallback_used"):
+                return "已完成（预设词兜底）"
             if s.status == "ok" and s.data.get("text_analysis_status") == "degraded":
                 return "部分接入（文本洞察降级）"
             if s.status == "ok" and s.data.get("text_analysis_status") == "partial":
@@ -216,6 +243,8 @@ class ProductResearchAgent:
         product_source: AmazonProductPort | None = None,
         autocomplete_source: AmazonAutocompletePort | None = None,
         supplier_source: Supplier1688Port | None = None,
+        reviews_source: AmazonReviewsPort | None = None,
+        erp_data: ErpSelectionDataPort | None = None,
         cache: TTLCache | None = None,
         cache_ttl_seconds: int = 21600,
         run_store: Any | None = None,
@@ -225,6 +254,10 @@ class ProductResearchAgent:
         self.product = product_source
         self.autocomplete = autocomplete_source
         self.supplier = supplier_source
+        self.reviews = reviews_source
+        self.erp_data = erp_data
+        self._erp_review_error: str | None = None
+        self._erp_quote_error: str | None = None
         self.cache = cache if cache is not None else TTLCache(ttl_seconds=cache_ttl_seconds)
         self.run_store = run_store
 
@@ -321,6 +354,127 @@ class ProductResearchAgent:
                 self.cache.set(key, detail)
         return details, cached_hits
 
+    def _fetch_one_review_page(self, asin: str, request: ResearchRequest) -> dict[str, Any] | None:
+        if self.reviews is None:
+            return None
+        try:
+            return self.reviews.fetch(asin, request.marketplace, request.max_reviews) or None
+        except Exception:  # noqa: BLE001 - 失败不缓存，交由显式降级/回退摘要口径
+            return None
+
+    def _fetch_erp_reviews(
+        self, request: ResearchRequest
+    ) -> tuple[list[dict[str, Any]], str | None, bool, bool, str | None]:
+        """ERP customer-voice 真实评论：按关键词匹配商品 SKU 后扫描评论；无匹配返回原因不阻断其他来源。"""
+        if request.max_reviews <= 0 or self.erp_data is None:
+            return [], None, False, False, None
+        self._erp_review_error = None
+        key = ("erp_reviews", request.keyword, request.marketplace, request.max_reviews)
+
+        def _fetch() -> dict[str, Any] | None:
+            try:
+                return self.erp_data.fetch_reviews(
+                    request.keyword, request.marketplace, request.max_reviews
+                ) or None
+            except Exception as exc:  # noqa: BLE001 - ERP 不可用时回退公开评论/摘要
+                self._erp_review_error = f"{type(exc).__name__}: {str(exc)[:120]}"
+                return None
+
+        payload, hit = self._cached(key, _fetch, refresh=request.refresh_cache)
+        if payload and payload.get("reviews"):
+            total = payload.get("total")
+            matched = payload.get("matched_skus") or []
+            note = (
+                f"ERP customer-voice 匹配评论 {len(payload.get('reviews') or [])} 条"
+                f"（扫描 {payload.get('scanned')}/{total if total is not None else '?'} 条"
+                + (f"，SKU {', '.join(str(s) for s in matched[:3])}" if matched else "")
+                + ("，已达页数上限截断" if payload.get("truncated") else "")
+                + "）"
+            )
+            return (
+                list(payload["reviews"]), note, True, hit,
+                "ERP 商品评论（customer-voice，逐条评论）",
+            )
+        diag = (
+            getattr(self.erp_data, "last_error", None)
+            or self._erp_review_error
+            or "未匹配到可用评论"
+        )
+        return [], f"ERP customer-voice：{diag}", True, False, None
+
+    def _fetch_reviews(
+        self, asins: Sequence[str], request: ResearchRequest
+    ) -> tuple[list[dict[str, Any]], str | None, bool, bool, str | None]:
+        """FR-008 逐条评论获取：返回 (评论列表, 说明, 是否尝试, 是否命中缓存, 来源标签)。
+
+        优先 ERP customer-voice（真实商品评论，按关键词匹配 SKU）；无匹配时回退公开评论页抓取
+        （每个 ASIN 最多取前 2 个样本）；失败不缓存，6 小时内成功结果复用缓存。
+        """
+        erp_reviews, erp_note, erp_attempted, erp_hit, erp_source = self._fetch_erp_reviews(request)
+        if erp_reviews:
+            return erp_reviews, erp_note, True, erp_hit, erp_source
+        if request.max_reviews <= 0:
+            return [], erp_note or "未启用逐条评论抓取（max_reviews=0）", erp_attempted, False, None
+        if self.reviews is None:
+            note = "；".join(x for x in (erp_note, "未配置公开评论抓取源") if x)
+            return [], note, erp_attempted, False, None
+        sample = [str(a) for a in asins if a][:2]
+        if not sample:
+            note = "；".join(x for x in (erp_note, "无可用 ASIN，未尝试抓取逐条评论") if x)
+            return [], note, erp_attempted, False, None
+        collected: list[dict[str, Any]] = []
+        notes: list[str] = []
+        hit_any = False
+        for asin in sample:
+            key = ("reviews", asin, request.marketplace, request.max_reviews)
+
+            def _fetch(asin: str = asin) -> dict[str, Any] | None:
+                return self._fetch_one_review_page(asin, request)
+
+            payload, hit = self._cached(key, _fetch, refresh=request.refresh_cache)
+            if payload:
+                collected.extend(payload.get("reviews") or [])
+                if hit:
+                    hit_any = True
+            else:
+                diag = getattr(self.reviews, "last_error", "") if self.reviews is not None else ""
+                notes.append(f"{asin}: {diag or '未返回可用评论'}")
+        if collected:
+            return collected, ("；".join(notes) if notes else None), True, hit_any, None
+        note = "；".join(x for x in (erp_note, "；".join(notes) if notes else None) if x) or None
+        return [], note, True, False, None
+
+    def _fetch_erp_supplier_quotes(
+        self, request: ResearchRequest
+    ) -> tuple[list[dict[str, Any]], str | None, str | None, bool]:
+        """ERP supplier-quotes 已登记报价（按关键词匹配 SKU）；失败/无匹配不阻断 1688 寻源。"""
+        if self.erp_data is None:
+            return [], None, None, False
+        self._erp_quote_error = None
+        key = ("erp_supplier_quotes", request.keyword, request.supplier_max_results)
+
+        def _fetch() -> list[dict[str, Any]] | None:
+            try:
+                return self.erp_data.fetch_supplier_quotes(
+                    request.keyword, max_quotes=request.supplier_max_results
+                ) or None
+            except Exception as exc:  # noqa: BLE001
+                self._erp_quote_error = f"{type(exc).__name__}: {str(exc)[:120]}"
+                return None
+
+        rows, hit = self._cached(key, _fetch, refresh=request.refresh_cache)
+        if rows:
+            meta = getattr(self.erp_data, "last_quote_meta", {}) or {}
+            queried = meta.get("skus_queried") or []
+            note = (
+                f"ERP supplier-quotes 匹配报价 {len(rows)} 条"
+                + (f"（SKU {len(queried)} 个" + ("，其余 SKU 未查询" if meta.get("skus_truncated") else "") + "）" if queried else "")
+                + "；按启用优先、有效状态优先、同币种单价排序，保留原币种"
+            )
+            return list(rows), note, None, hit
+        diag = getattr(self.erp_data, "last_error", None) or self._erp_quote_error or "未匹配到报价"
+        return [], None, f"ERP supplier-quotes：{diag}", False
+
     def run(
         self,
         request: ResearchRequest,
@@ -403,12 +557,22 @@ class ProductResearchAgent:
         stages.append(competitor)
         emit("competitor", _stage_state(competitor), competitor.missing_reason or "")
 
-        # 5) 评论分析：商品详情页星级分布 + Customers say 摘要；无详情时回退卡片统计
+        # 5) 评论分析：尝试公开逐条评论；未取得时回退详情页星级分布 + Customers say 摘要
         emit("review", "running")
-        review = analyze_reviews(products or [], context_asins=competitor.data.get("asins", []),
-                                 details=details)
-        if products_hit or details_all_cached:
+        review_asins = list(details.keys()) or list(competitor.data.get("asins") or [])
+        review_texts, review_note, review_attempted, reviews_hit, review_source = self._fetch_reviews(
+            review_asins, request
+        )
+        review = analyze_reviews(
+            products or [], context_asins=competitor.data.get("asins", []), details=details,
+            collected_reviews=review_texts, review_fetch_note=review_note,
+            review_fetch_attempted=review_attempted,
+            collected_review_source=review_source,
+        )
+        if products_hit or details_all_cached or reviews_hit:
             review = _mark_cached(review)
+        if reviews_hit and STAGE_LABELS["review"] not in cache_hits:
+            cache_hits.append(STAGE_LABELS["review"])
         stages.append(review)
         emit("review", _stage_state(review), review.missing_reason or "")
 
@@ -465,10 +629,53 @@ class ProductResearchAgent:
             supplier=by_key["supplier"], unit_cost_usd=request.unit_cost_usd,
             fx_cny_per_usd=request.fx_cny_per_usd,
         )
-        score_stage = score_product(dimensions)
+        score_stage = build_score_stage(
+            dimensions, market=by_key["market_overview"], trend=by_key["trend"],
+            competitor=by_key["competitor"], profit=by_key["profit"],
+            supplier=by_key["supplier"], unit_cost_usd=request.unit_cost_usd,
+            fx_cny_per_usd=request.fx_cny_per_usd,
+        )
         stages.append(score_stage)
         emit("score", _stage_state(score_stage), score_stage.missing_reason or "")
         return self._finalize(request, "COMPLETED", None, stages, skipped, cache_hits)
+
+    def stream_run(
+        self, request: ResearchRequest
+    ):
+        """FR-017 Web 流式执行：逐阶段推送 running / ok / degraded / aborted / skipped 事件。
+
+        用法：
+            for event in agent.stream_run(request):
+                if event["type"] == "stage":
+                    ...更新步骤条...
+                elif event["type"] == "result":
+                    run = event["run"]
+        """
+        import queue
+        import threading
+
+        events: queue.Queue[tuple[str, Any]] = queue.Queue()
+        holder: dict[str, Any] = {}
+
+        def _worker() -> None:
+            try:
+                holder["run"] = self.run(request, on_event=lambda ev: events.put(("stage", ev)))
+            except BaseException as exc:  # noqa: BLE001 - 原样抛回消费方
+                holder["error"] = exc
+            finally:
+                events.put(("done", None))
+
+        thread = threading.Thread(target=_worker, daemon=True)
+        thread.start()
+        while True:
+            kind, payload = events.get()
+            if kind == "stage":
+                yield {"type": "stage", **payload}
+            elif kind == "done":
+                if "error" in holder:
+                    raise holder["error"]
+                yield {"type": "result", "run": holder.get("run")}
+                return
 
     def run_tool(self, intent: str, request: ResearchRequest) -> StageResult | None:
         """单工具执行（FR-002 意图路由）：与九步 Pipeline 共用缓存键；无对应工具返回 None。
@@ -536,7 +743,19 @@ class ProductResearchAgent:
             stage = analyze_competitors(products or [], details=details)
         else:  # review
             context_asins = [str(p.get("ASIN")) for p in (products or []) if p.get("ASIN")]
-            stage = analyze_reviews(products or [], context_asins=context_asins, details=details)
+            review_asins = list(details.keys()) or context_asins
+            review_texts, review_note, review_attempted, reviews_hit, review_source = self._fetch_reviews(
+                review_asins, request
+            )
+            stage = analyze_reviews(
+                products or [], context_asins=context_asins, details=details,
+                collected_reviews=review_texts, review_fetch_note=review_note,
+                review_fetch_attempted=review_attempted,
+                collected_review_source=review_source,
+            )
+            if products_hit or details_all_cached or reviews_hit:
+                stage = _mark_cached(stage)
+            return stage
         if products_hit or details_all_cached:
             stage = _mark_cached(stage)
         return stage
@@ -587,12 +806,27 @@ class ProductResearchAgent:
                 stage = StageResult(stage.stage, stage.status, stage.confidence, stage.source,
                                     stage.missing_reason, stage.data, stage.evidence, cached=True)
             return stage
-        diag = getattr(self.autocomplete, "last_error", "") if self.autocomplete is not None else ""
-        reason = (
-            "未配置 Amazon 联想词爬虫" if self.autocomplete is None
-            else f"未获取到 Amazon 联想词（{diag or '无结果'}）；不使用预设扩展词替代真实数据"
-        )
-        return degraded_stage("keyword", reason, empty_data=_EMPTY_KEYWORD, source="Amazon Autocomplete")
+        diag = getattr(self.autocomplete, "last_error", "") if self.autocomplete is not None else "未配置 Amazon 联想词爬虫"
+        # FR-009：建议词不可获取时使用预设扩展词兜底（显式标注非实时 Low 置信度）
+        fallback_words = preset_keyword_suggestions(request.keyword, request.max_keywords)
+        if fallback_words:
+            stage = analyze_keywords(
+                fallback_words, request.keyword, max_keywords=request.max_keywords,
+                source="预设扩展词兜底（非实时搜索建议）", fallback=True,
+            )
+            diagnostic = diag or "未获取到 Amazon 联想词"
+            data = {**stage.data, "source_diagnostic": diagnostic}
+            evidence = Evidence(
+                stage.evidence.source,
+                f"{stage.evidence.evidence}；原诊断：{diagnostic}",
+                stage.evidence.confidence, stage.evidence.updated_at,
+            )
+            return StageResult(
+                stage.stage, stage.status, stage.confidence, stage.source,
+                stage.missing_reason, data, evidence, cached=stage.cached,
+            )
+        return degraded_stage("keyword", f"未获取到 Amazon 联想词且无法生成预设扩展词（{diag}）",
+                              empty_data=_EMPTY_KEYWORD, source="Amazon Autocomplete")
 
     def _run_supplier(self, request: ResearchRequest) -> StageResult:
         offers: list[dict[str, Any]] | None = None
@@ -607,12 +841,16 @@ class ProductResearchAgent:
                     return None
 
             offers, hit = self._cached(key, _fetch_sup, refresh=request.refresh_cache)
-        if offers:
+        erp_quotes, erp_note, erp_error, erp_hit = self._fetch_erp_supplier_quotes(request)
+        if offers or erp_quotes or erp_error:
             stage = analyze_suppliers(
-                offers, keyword=request.keyword,
+                offers or [], keyword=request.keyword,
                 max_price_cny=request.supplier_max_price_cny, max_moq=request.supplier_max_moq,
+                erp_quotes=erp_quotes,
+                erp_quote_note=erp_note if erp_quotes else None,
+                erp_quote_error=erp_error,
             )
-            if hit:
+            if hit or erp_hit:
                 stage = StageResult(stage.stage, stage.status, stage.confidence, stage.source,
                                     stage.missing_reason, stage.data, stage.evidence, cached=True)
             return stage
@@ -653,20 +891,28 @@ class ProductResearchAgent:
 
 
 def build_default_agent(
-    *, cache_ttl_seconds: int = 21600, run_store: Any | None = None
+    *, cache_ttl_seconds: int = 21600, run_store: Any | None = None, erp: Any | None = None
 ) -> ProductResearchAgent:
     from src.adapters.amazon_autocomplete import AmazonAutocompleteCrawler
     from src.adapters.amazon_crawler import AmazonSearchCrawler
     from src.adapters.amazon_product import AmazonProductCrawler
+    from src.adapters.amazon_reviews import AmazonReviewsCrawler
     from src.adapters.google_trends import GoogleTrendsProvider
     from src.adapters.supplier_1688 import Alibaba1688Crawler
 
+    erp_data = None
+    if erp is not None:
+        from src.adapters.erp_selection_data import ErpSelectionData
+
+        erp_data = ErpSelectionData(erp)
     return ProductResearchAgent(
         amazon_source=AmazonSearchCrawler(),
         trends_source=GoogleTrendsProvider(),
         product_source=AmazonProductCrawler(),
         autocomplete_source=AmazonAutocompleteCrawler(),
         supplier_source=Alibaba1688Crawler(),
+        reviews_source=AmazonReviewsCrawler(),
+        erp_data=erp_data,
         cache=TTLCache(ttl_seconds=cache_ttl_seconds),
         run_store=run_store,
     )

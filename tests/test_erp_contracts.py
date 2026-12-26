@@ -4,10 +4,10 @@ from src.adapters.erp_contracts import BY_KEY, BY_PATH, CONTRACTS, get_contract,
 from src.domain.errors import ERPValidationError
 
 
-def test_26_contracts_registered_in_order():
-    assert len(CONTRACTS) == 26
-    assert [c.index for c in CONTRACTS] == list(range(1, 27))
-    assert len(BY_KEY) == 26 and len(BY_PATH) == 26
+def test_28_contracts_registered_in_order():
+    assert len(CONTRACTS) == 28
+    assert [c.index for c in CONTRACTS] == list(range(1, 29))
+    assert len(BY_KEY) == 28 and len(BY_PATH) == 28
 
 
 def test_get_contract_unknown_key_raises():
@@ -17,7 +17,7 @@ def test_get_contract_unknown_key_raises():
 
 def test_listable_contracts_are_get_only():
     listed = listable_contracts()
-    assert len(listed) == 25
+    assert len(listed) == 27
     assert all(c.method == "GET" for c in listed)
     assert "access_token" not in {c.key for c in listed}
 
@@ -31,8 +31,18 @@ def test_measured_whitelists_for_9_new_interfaces():
     assert get_contract("inventory_aging").params == ("sku", "bucket", "limit", "offset")
     assert "wid" not in get_contract("inventory_aging").params
     assert "as_of" not in get_contract("inventory_aging").params
-    assert get_contract("commercial_invoices").params == ("status", "limit", "offset")
+    assert get_contract("commercial_invoices").params == (
+        "invoice_no", "status", "source_resource", "source_id", "limit", "offset"
+    )
     assert "direction" not in get_contract("commercial_invoices").params
+    assert get_contract("customer_voice").params == (
+        "kind", "date_from", "date_to", "store_id", "record_id", "rating", "visibility", "history",
+        "limit", "offset",
+    )
+    assert get_contract("customer_voice").max_limit == 100
+    assert get_contract("sales_policies").params == ("kind", "policy_no", "history", "limit", "offset")
+    assert get_contract("sales_policies").smoke_params() == {"kind": "promotion", "limit": 1}
+    assert get_contract("sales_policies").max_limit == 100
     assert get_contract("sales_returns").params == ("state", "order_id", "limit", "offset")
     assert "return_no" not in get_contract("sales_returns").params
     assert get_contract("exchange_rates").params == ("base_currency", "quote_currency", "effective_date", "limit", "offset")
@@ -48,9 +58,9 @@ def test_smoke_params_always_valid():
         smoke = contract.smoke_params()
         contract.validate_params(smoke)  # 不抛错即合法
         if contract.paginated:
-            assert smoke == {"limit": 1}
+            assert smoke == {**dict(contract.smoke_defaults), "limit": 1}
         else:
-            assert smoke == {}
+            assert smoke == dict(contract.smoke_defaults)
 
 
 def test_validate_params_unknown_and_none():

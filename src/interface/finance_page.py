@@ -26,6 +26,7 @@ from src.agents.finance import (  # noqa: E402
     ReconAnalysis,
     RefreshDelta,
     generate_finance_explanation,
+    invoice_check_label,
     order_status_label,
     profit_facts_summary,
     recon_facts_summary,
@@ -61,7 +62,8 @@ FINANCE_GOAL = "先核口径、再拆要素、最后解释差异；回答「销�
 FINANCE_NOTE = (
     "已上线四个页签：口径与扣费范围（四类口径 + 扣费范围表：已扣 / 已扣（合并）/ 未扣 / 未知）、"
     "SKU 利润桥（economics 订单级利润桥、广告前口径、缺汇率/缺成本/缺经济快照即停不按 0、报表口径穿透、单因素敏感性）、"
-    "结算对账（订单 gross vs 应收 due_amount，差异=/+/- 方向、未匹配两方向、一单多条、退款单分流、收款核验待核实，非银行到账核对）、"
+    "结算对账（订单 gross vs 应收 due_amount，差异=/+/- 方向、未匹配两方向、一单多条、退款单分流、收款核验待核实，"
+    "以及按订单 ID 逐单匹配商业发票（仅 confirmed 有效，draft/void 不计有效），非银行到账核对）、"
     "月末回刷与历史（口径版本 + 观察时间的运行记录永不覆盖、同参数重跑自动对比）。只读分析，不写 ERP、不发起争议、不改账务、不改退款。"
 )
 
@@ -435,12 +437,18 @@ def _render_recon_result(services: dict[str, Any]) -> None:
     refund_counts = {"matched": 0, "difference": 0, "pending_evidence": 0}
     for item in res.refund_checks:
         refund_counts[item.check_status] = refund_counts.get(item.check_status, 0) + 1
+    invoice_counts: dict[str, int] = {}
+    for item in res.invoice_checks:
+        invoice_counts[item.check_status] = invoice_counts.get(item.check_status, 0) + 1
+    invoice_matched = invoice_counts.get("matched", 0)
+    invoice_issues = len(res.invoice_checks) - invoice_matched
     exposure = "；".join(f"{cur} {amt}" for cur, amt in sorted(res.exposure_by_currency.items())) or "0"
     st.caption(
         f"已比对 {res.compared_orders} 单（销售预期 {res.sale_expectations}）；对平中 evidence_status=verified "
         f"{res.amount_matched_evidence_verified} 单；一单多条 {len(res.row_inflated)} · 币种不一致 {len(res.currency_mismatch)} · "
         f"待补证据 {len(res.pending_evidence)} · 退款单分流 {res.refund_orders}（一致 {refund_counts.get('matched', 0)} / "
-        f"差异 {refund_counts.get('difference', 0)} / 待补 {refund_counts.get('pending_evidence', 0)}）· 缺经济快照 {res.unpriced_orders}；"
+        f"差异 {refund_counts.get('difference', 0)} / 待补 {refund_counts.get('pending_evidence', 0)}）· 缺经济快照 {res.unpriced_orders} · "
+        f"发票逐单匹配 {len(res.invoice_checks)}（一致 {invoice_matched} / 待核对 {invoice_issues}）；"
         f"涉核金额（不等于损失）：{exposure}"
     )
     if ra.refresh_delta is not None:
@@ -493,6 +501,31 @@ def _render_recon_result(services: dict[str, Any]) -> None:
                 for r in res.refund_checks
             ]),
             hide_index=True, width="stretch",
+        )
+
+    if res.invoice_checks:
+        st.markdown("#### 商业发票逐单匹配（FR-048 辅助佐证；仅 confirmed 有效，draft/void 不计有效）")
+        st.dataframe(
+            pd.DataFrame([
+                {
+                    "订单号": inv.order_sn, "订单ID": inv.order_id or "—", "订单币种": inv.order_currency,
+                    "订单毛额(gross)": _fmt(inv.order_gross, "—"),
+                    "发票数": inv.invoice_count, "confirmed": inv.confirmed_count,
+                    "draft": inv.draft_count, "void": inv.void_count,
+                    "发票号": _join(inv.invoice_nos, ", "), "有效发票号": inv.valid_invoice_no or "—",
+                    "有效发票金额": _fmt(inv.valid_invoice_amount, "—"),
+                    "有效发票币种": inv.valid_invoice_currency or "—",
+                    "差额(毛额−发票)": _fmt(inv.diff, "—"),
+                    "校验结果": invoice_check_label(inv.check_status), "说明": inv.note,
+                }
+                for inv in res.invoice_checks
+            ]),
+            hide_index=True, width="stretch",
+        )
+        st.caption(
+            "按 /commercial-invoices?source_resource=sales-orders&source_id=订单ID 逐单查询（只读）。"
+            "发票一致只代表登记发票与订单毛额/币种一致，不代表已收款、平台已结算或银行到账；"
+            "未查到发票不据此认定违规。"
         )
 
     if res.unpriced:

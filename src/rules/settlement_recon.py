@@ -22,6 +22,7 @@ from typing import Any, Mapping, Sequence
 
 from src.domain.money import quantize_cent
 from src.rules.finance_profit import optional_decimal
+from src.rules.invoice_matching import InvoiceCheckRow, match_order_invoices
 
 _ZERO = Decimal("0")
 _CENTS = Decimal("100")
@@ -190,6 +191,7 @@ class SettlementReconResult:
     exposure_by_currency: dict[str, Decimal]
     evidence_status_counts: dict[str, int]
     notes: tuple[str, ...]
+    invoice_checks: tuple[InvoiceCheckRow, ...] = ()
 
 
 _ACTIONABILITY: dict[str, int] = {
@@ -311,6 +313,8 @@ def reconcile_settlement(
     extra_receivables: Sequence[ReceivableRecord | Mapping[str, Any]] = (),
     receivable_errors: Mapping[str, str] | None = None,
     returns_by_order_id: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    invoices_by_order_id: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    invoice_errors: Mapping[str, str] | None = None,
 ) -> SettlementReconResult:
     """结算对账主入口（纯规则，无副作用）。"""
     errors = dict(receivable_errors or {})
@@ -741,7 +745,16 @@ def reconcile_settlement(
         + len(inflated_sorted) + len(currency_sorted) + len(pending_sorted)
     )
 
+    invoice_checks = match_order_invoices(
+        orders, invoices_by_order_id, invoice_errors=invoice_errors
+    )
     notes: list[str] = list(_NOTES)
+    if invoice_checks:
+        notes.append(
+            f"商业发票逐单匹配 {len(invoice_checks)} 单（按 source_resource=sales-orders + source_id 查询）："
+            "仅 confirmed 发票作为有效佐证，draft/void 不计有效；发票一致不等于已收款或平台已结算，"
+            "发票未登记也不据此认定违规。"
+        )
     if unpriced:
         notes.append(f"缺经济快照订单 {len(unpriced)} 单：未计算预期（不以 amount 代替），见待补明细。")
     if inflated_sorted:
@@ -771,10 +784,12 @@ def reconcile_settlement(
         exposure_by_currency=exposure_by_currency,
         evidence_status_counts=ev_counts,
         notes=tuple(notes),
+        invoice_checks=invoice_checks,
     )
 
 
 __all__ = [
+    "InvoiceCheckRow",
     "ReceivableRecord",
     "RefundCheckRow",
     "SettlementExpectation",

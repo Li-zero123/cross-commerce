@@ -101,7 +101,7 @@ class ERPAdapter:
                 invalidate()
 
     def probe_all(self) -> list[dict[str, Any]]:
-        """对全部只读 GET 契约（25 个）做最小参数探测，返回逐接口结果。"""
+        """对全部只读 GET 契约（27 个）做最小参数探测，返回逐接口结果。"""
         results: list[dict[str, Any]] = []
         for contract in listable_contracts():
             results.append(self.probe(contract))

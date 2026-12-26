@@ -255,3 +255,90 @@ def test_policy_registry_recovers_from_corrupted_persisted_state(tmp_path):
     })
     reg2 = PolicyRegistry(store=store)
     assert reg2.versions() == ("v1",) and reg2.active_version == "v1"  # 激活版本缺失回退到首个有效版本
+
+
+# ------------------------------------------------- ERP 促销策略活动日历（sales-policies?kind=promotion）
+def test_load_erp_promotion_calendar_parses_enabled_sku_windows_and_errors(tmp_path):
+    from src.rules.activities import combine_activity_calendars, load_erp_promotion_calendar
+
+    fake = _FakeActivityERP({
+        "sales_policies": [
+            {"kind": "promotion", "policy_no": "PR-1", "name": "九月精选优惠", "version": 3, "enabled": True,
+             "definition": {"valid_from": "2026-11-20", "valid_to": "2026-11-21",
+                            "eligible_skus": ["SKU-X", "OTH"]}},
+            {"kind": "promotion", "policy_no": "PR-2", "name": "停用活动", "version": 1, "enabled": False,
+             "definition": {"valid_from": "2026-11-25", "valid_to": "2026-11-26", "eligible_skus": ["SKU-X"]}},
+            {"kind": "promotion", "policy_no": "PR-3", "name": "别的 SKU", "version": 1, "enabled": True,
+             "definition": {"valid_from": "2026-11-20", "valid_to": "2026-11-21", "eligible_skus": ["OTHER"]}},
+            {"kind": "promotion", "policy_no": "PR-BAD", "name": "缺字段", "version": 1, "enabled": True,
+             "definition": {"valid_from": "2026-11-20"}},
+        ],
+    })
+    cal = load_erp_promotion_calendar(fake, sku=SKU)
+    assert cal.status == "ok" and len(cal.windows) == 1
+    w = cal.windows[0]
+    assert w.start_date.isoformat() == "2026-11-20" and w.end_date.isoformat() == "2026-11-21"
+    assert "九月精选优惠" in w.label and "PR-1" in w.label and "PR-1" in w.source
+    assert cal.skipped_invalid == 1
+
+    only_bad = _FakeActivityERP({
+        "sales_policies": [
+            {"kind": "promotion", "policy_no": "PR-X", "name": "无日期", "enabled": True,
+             "definition": {"eligible_skus": [SKU]}},
+        ],
+    })
+    empty_cal = load_erp_promotion_calendar(only_bad, sku=SKU)
+    assert empty_cal.status == "empty" and empty_cal.windows == ()
+    assert "未剔除" in empty_cal.note
+
+    class BrokenERP:
+        def iter_items(self, key, params=None, *, max_pages=1):
+            raise RuntimeError("sales-policies down")
+
+    err = load_erp_promotion_calendar(BrokenERP(), sku=SKU)
+    assert err.status == "error" and err.windows == () and "sales-policies down" in err.note
+
+    local_missing = load_activity_calendar(tmp_path / "nope.json", sku=SKU)
+    combined = combine_activity_calendars(local_missing, cal)
+    assert combined.status == "ok" and len(combined.windows) == 1
+    assert "本地活动日历" in combined.note and "ERP 促销策略" in combined.note
+    # 本地不存在 + ERP 无窗口 → 保留 missing 并在说明中标注未剔除
+    combined_none = combine_activity_calendars(local_missing, empty_cal)
+    assert combined_none.status == "missing" and combined_none.windows == ()
+    assert "未剔除" in combined_none.note
+
+
+def test_erp_inputs_apply_erp_promotion_window_when_local_calendar_absent(tmp_path):
+    fake = _FakeActivityERP({
+        "products": [{"sku": SKU, "cost": "10", "moq": 10, "procurement_lead_days": 5, "default_carton_qty": 10}],
+        "replenishment": [{"sku": SKU, "safety_days": 7}],
+        "sales_policies": [
+            {"kind": "promotion", "policy_no": "PR-1", "name": "ERP 秒杀", "version": 1, "enabled": True,
+             "definition": {"valid_from": "2026-11-20", "valid_to": "2026-11-20",
+                            "eligible_skus": [SKU]}},
+        ],
+        "sales_orders": [
+            {"order_sn": "O-1", "order_time": "2026-11-20 10:00:00", "status_text": "已发货",
+             "item_list": [{"sku": SKU, "quantity": 30}]},
+            {"order_sn": "O-2", "order_time": "2026-11-22 10:00:00", "status_text": "已发货",
+             "item_list": [{"sku": SKU, "quantity": 6}]},
+        ],
+        "inventory": [{"sku": SKU, "warehouse_name": "本地仓", "quantity": 20, "available": 15}],
+        "supplier_quotes": [
+            {"supplier_code": "SUP-1", "sku": SKU, "unit_price": "9.50", "lead_days": 4,
+             "minimum_quantity": 10, "enabled": True, "version": 1, "status": "active"},
+        ],
+        "suppliers": [{"supplier_code": "SUP-1", "name": "A", "status_text": "启用"}],
+    })
+    inp = build_erp_inputs(
+        fake, sku=SKU, as_of=date(2026, 11, 30), budget_limit="10000",
+        activities_file=tmp_path / "missing.json",
+    )
+    longest = max(inp.sales_windows, key=lambda w: w.days)
+    assert longest.net_units == 6  # ERP 促销窗口 11-20 剔除 30 件
+    assert inp.evidence["activity_calendar_status"] == "ok"
+    assert inp.evidence["activity_calendar_local_status"] == "missing"
+    assert inp.evidence["activity_calendar_erp_status"] == "ok"
+    assert inp.evidence["activity_excluded_units"] == 30
+    assert any("ERP 秒杀" in w for w in inp.evidence["erp_promotion_windows"])
+    assert any("ERP 秒杀" in w for w in inp.evidence["activity_windows"])

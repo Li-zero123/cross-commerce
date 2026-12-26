@@ -14,7 +14,13 @@ from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
 from src.domain.money import to_decimal
-from src.rules.activities import ActivityWindow, load_activity_calendar, window_for
+from src.rules.activities import (
+    ActivityWindow,
+    combine_activity_calendars,
+    load_activity_calendar,
+    load_erp_promotion_calendar,
+    window_for,
+)
 from src.rules.inventory_optimization import is_fba_scope
 from src.rules.replenishment import InTransitShipment, SalesWindow
 from src.rules.suppliers import SupplierOffer
@@ -457,7 +463,9 @@ def build_erp_inputs(
             max_pages=sales_max_pages,
         )
     )
-    calendar = load_activity_calendar(activities_file, sku=sku)
+    local_calendar = load_activity_calendar(activities_file, sku=sku)
+    erp_calendar = load_erp_promotion_calendar(erp, sku=sku)
+    calendar = combine_activity_calendars(local_calendar, erp_calendar)
     excluded: dict[str, Any] = {"order_sns": set(), "units": 0}
     windows = _sales_windows_from_orders(
         orders, sku, day, (7, sales_days), activity_windows=calendar.windows, excluded=excluded
@@ -550,7 +558,11 @@ def build_erp_inputs(
             "activity_calendar_status": calendar.status,
             "activity_calendar_note": calendar.note,
             "activity_calendar_path": calendar.path,
+            "activity_calendar_local_status": local_calendar.status,
+            "activity_calendar_erp_status": erp_calendar.status,
+            "activity_calendar_erp_note": erp_calendar.note,
             "activity_windows": [w.text for w in calendar.windows],
+            "erp_promotion_windows": [w.text for w in erp_calendar.windows],
             "activity_excluded_orders": len(excluded["order_sns"]),
             "activity_excluded_units": excluded["units"],
             "supplier_master_source": "erp_suppliers",

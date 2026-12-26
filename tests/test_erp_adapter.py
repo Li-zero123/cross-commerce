@@ -100,11 +100,11 @@ def test_query_raw_caches_report_payload():
     assert len(stub.raw_calls) == 1
 
 
-def test_probe_all_covers_25_readonly_contracts():
+def test_probe_all_covers_27_readonly_contracts():
     stub = StubClient()
     adapter = ERPAdapter(stub)
     results = adapter.probe_all()
-    assert len(results) == 25
+    assert len(results) == 27
     assert all(r["ok"] is True and r["status"] == 200 for r in results)
     from src.adapters.erp_contracts import listable_contracts
 
