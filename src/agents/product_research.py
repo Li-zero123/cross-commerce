@@ -84,7 +84,7 @@ class AmazonReviewsPort(Protocol):
 
 
 class ErpSelectionDataPort(Protocol):
-    """ERP 选品只读数据端口（customer-voice 评论 + supplier-quotes 报价 + 自家销量趋势）。"""
+    """ERP 选品只读数据端口（customer-voice 评论 + supplier-quotes 报价 + 自家经营口径指标）。"""
 
     last_error: str | None
 
@@ -97,6 +97,10 @@ class ErpSelectionDataPort(Protocol):
     ) -> list[dict[str, Any]] | None: ...
 
     def fetch_own_store_trend(
+        self, keyword: str, *, date_from: str, date_to: str
+    ) -> dict[str, Any] | None: ...
+
+    def fetch_own_store_metrics(
         self, keyword: str, *, date_from: str, date_to: str
     ) -> dict[str, Any] | None: ...
 
@@ -249,6 +253,37 @@ def _attach_own_store_trend(
     )
 
 
+def _attach_own_store_competitors(
+    competitor: StageResult, payload: Mapping[str, Any], note: str
+) -> StageResult:
+    """把 ERP 自家经营口径 Top 竞品排名挂到竞品阶段的补充证据上。
+
+    不改动 Amazon 公开站的竞品统计（`competitor_count` / `price_range` / `avg_rating` 等），
+    也不改竞争维度评分与终止判定：自家同类 SKU 的销量/贡献利润排名只是本店铺经营视角，
+    **不等于**全市场竞争格局，报告中单列小节并标明口径。
+    """
+    rows = list(payload.get("competitors") or [])
+    data = {
+        **competitor.data,
+        "own_store_competitors": {
+            "source": payload.get("source"),
+            "caliber": "own_store",
+            "competitors": rows,
+            "count": len(rows),
+            "matched_skus": payload.get("matched_skus"),
+            "skus_queried": payload.get("skus_queried"),
+            "window": payload.get("window"),
+            "budget_exhausted": payload.get("budget_exhausted"),
+            "truncated": payload.get("truncated"),
+            "note": note,
+        },
+    }
+    return StageResult(
+        competitor.stage, competitor.status, competitor.confidence, competitor.source,
+        competitor.missing_reason, data, competitor.evidence, cached=competitor.cached,
+    )
+
+
 def _stage_state(stage: StageResult) -> str:
     """进度事件状态：ok / degraded / aborted / skipped（与 UI 展示映射一致）。"""
     return stage.status if stage.status in {"ok", "degraded", "aborted", "skipped"} else "ok"
@@ -360,26 +395,40 @@ class ProductResearchAgent:
             return list(rows), total, hit
         return None, None, hit
 
-    def _fetch_erp_own_store_trend(
+    def _fetch_erp_own_store_metrics(
         self, request: ResearchRequest
     ) -> tuple[dict[str, Any] | None, str | None]:
-        """ERP 自家经营口径销量趋势（自家在售同类 SKU 的月度销量）。
+        """ERP 自家经营口径指标（自家在售同类 SKU 的销量趋势 + 贡献利润排名）。
 
-        口径说明：这是「自家经营口径」，反映本店铺在售同类 SKU 的实际销量走势，
-        **不代表**全市场需求趋势，因此不参与五维加权评分，也不触发「趋势下行提前终止」；
-        仅作为趋势阶段的可追溯补充证据展示。
+        口径说明：这是「自家经营口径」，反映本店铺在售同类 SKU 的实际销量与利润表现，
+        **不代表**全市场需求趋势，也不代表全市场竞争格局，因此不参与五维加权评分，
+        不触发「趋势下行提前终止」，仅作为趋势阶段与竞品阶段的可追溯补充证据展示。
         """
         if self.erp_data is None:
             return None, None
-        key = ("erp_own_store_trend", request.keyword, request.timeframe)
+        key = ("erp_own_store_metrics", request.keyword, request.timeframe)
 
         def _fetch() -> dict[str, Any] | None:
             try:
-                payload = self.erp_data.fetch_own_store_trend(
+                fetcher = getattr(self.erp_data, "fetch_own_store_metrics", None)
+                if callable(fetcher):
+                    payload = fetcher(
+                        request.keyword, date_from=_window_start(request.timeframe),
+                        date_to=_today_iso(),
+                    )
+                    return payload or None
+                # 兼容仅提供趋势的旧适配器
+                legacy = self.erp_data.fetch_own_store_trend(
                     request.keyword, date_from=_window_start(request.timeframe),
                     date_to=_today_iso(),
                 )
-                return payload or None
+                if not legacy:
+                    return None
+                return {**legacy, "trend": {
+                    key: legacy.get(key)
+                    for key in ("series", "months", "direction", "growth", "peak_months",
+                                "formula", "evidence")
+                }, "competitors": []}
             except Exception as exc:  # noqa: BLE001 - ERP 不可用时显式降级
                 self._erp_own_sales_error = f"{type(exc).__name__}: {str(exc)[:120]}"
                 return None
@@ -389,7 +438,7 @@ class ProductResearchAgent:
             matched = payload.get("skus_queried") or payload.get("matched_skus") or []
             source = payload.get("source") or "ERP 自家销量"
             note = (
-                f"{source}（匹配 SKU {len(matched)} 个）"
+                f"{source}（参与聚合 SKU {len(matched)} 个）"
                 + (f"：{'、'.join(str(s) for s in matched[:3])}" if matched else "")
                 + (f"，{payload.get('months')} 个月度点" if payload.get("months") else "")
                 + "；口径为自家经营数据，不等同全市场需求趋势"
@@ -637,8 +686,8 @@ class ProductResearchAgent:
         if trend_hit:
             trend = _mark_cached(trend)
             cache_hits.append(STAGE_LABELS["trend"])
-        # 自家经营口径补充证据（ERP sales-orders 聚合）：不参与五维评分、不触发提前终止
-        own_store_payload, own_store_note = self._fetch_erp_own_store_trend(request)
+        # 自家经营口径补充证据（ERP sales-report 聚合）：不参与五维评分、不触发提前终止
+        own_store_payload, own_store_note = self._fetch_erp_own_store_metrics(request)
         if own_store_payload:
             trend = _attach_own_store_trend(trend, own_store_payload, own_store_note or "")
         stages.append(trend)
@@ -664,6 +713,11 @@ class ProductResearchAgent:
         competitor = analyze_competitors(products or [], details=details)
         if products_hit or details_all_cached:
             competitor = _mark_cached(competitor)
+        # 自家经营口径 Top 竞品排名（补充证据）：不改公开站竞品统计与竞争维度评分
+        if own_store_payload and own_store_payload.get("competitors"):
+            competitor = _attach_own_store_competitors(
+                competitor, own_store_payload, own_store_note or ""
+            )
         stages.append(competitor)
         emit("competitor", _stage_state(competitor), competitor.missing_reason or "")
 

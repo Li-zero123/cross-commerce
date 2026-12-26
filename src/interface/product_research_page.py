@@ -148,7 +148,7 @@ def _render_research_stage(stage: Any) -> None:
                 o3.metric("月度点数", str(own.get("months") or "—"))
                 matched = own.get("skus_queried") or own.get("matched_skus") or []
                 st.caption(
-                    f"来源：{own.get('source') or 'ERP 自家销量'}；匹配 SKU {len(matched)} 个"
+                    f"来源：{own.get('source') or 'ERP 自家销量'}；参与聚合 SKU {len(matched)} 个"
                     + (f"（{'、'.join(str(s) for s in matched[:5])}）" if matched else "")
                     + f"；窗口 {'~'.join(str(w) for w in (own.get('window') or [])) or '—'}"
                 )
@@ -217,6 +217,40 @@ def _render_research_stage(stage: Any) -> None:
                     px.scatter(pd.DataFrame(scatter_rows), x="价格 USD", y="评分", hover_name="竞品",
                                title="竞品价格 vs 评分"),
                     width="stretch",
+                )
+            own = d.get("own_store_competitors")
+            if own and (own.get("competitors") or []):
+                st.markdown("##### ERP 自家经营口径 Top 竞品（补充证据，不参与竞争维度评分）")
+                own_rows = [
+                    {
+                        "排名": row.get("rank"),
+                        "SKU": _cell(row.get("sku")),
+                        "商品": _cell(row.get("name")),
+                        "类目": _cell(row.get("category")),
+                        "订单数": (
+                            int(row["orders"])
+                            if isinstance(row.get("orders"), float) and row["orders"].is_integer()
+                            else row.get("orders")
+                        ),
+                        "贡献利润": (
+                            f"{row['profit']:.2f} {row.get('currency') or ''}".strip()
+                            if isinstance(row.get("profit"), (int, float)) else "—"
+                        ),
+                        "利润占比%": _cell(row.get("profit_share_pct")),
+                        "订单占比%": _cell(row.get("orders_share_pct")),
+                    }
+                    for row in (own.get("competitors") or [])
+                ]
+                st.dataframe(pd.DataFrame(own_rows), hide_index=True, width="stretch")
+                st.caption(
+                    f"来源：{own.get('source') or 'ERP 自家销量/利润'}；"
+                    f"进入排名 {own.get('count', 0)} 个 SKU；"
+                    f"窗口 {'~'.join(str(w) for w in (own.get('window') or [])) or '—'}"
+                )
+                st.caption(
+                    "解读边界：这是本店铺在售同类 SKU 的实际销量与贡献利润排名（自家经营口径），"
+                    "不等同全市场竞争格局；不参与竞争维度加权评分。"
+                    "贡献利润未扣广告、头程、税费与管理费用，占比按同币种内计算。"
                 )
         elif stage.stage == "review":
             c1, c2, c3 = st.columns(3)

@@ -193,6 +193,24 @@ class ErpSelectionData:
         销量上限截取，再由 `ErpOwnSalesSource` 聚合月度销量。无匹配 / 无销量时返回 None，
         原因写入 `last_error`，由上层显式降级（不冒充全市场需求趋势）。
         """
+        payload = self.fetch_own_store_metrics(keyword, date_from=date_from, date_to=date_to)
+        if payload is None:
+            return None
+        return payload
+
+    # ------------------------------------------------------------ 自家经营口径指标
+    def fetch_own_store_metrics(
+        self, keyword: str, *, date_from: str, date_to: str
+    ) -> dict[str, Any] | None:
+        """按关键词匹配 ERP 商品后，一次扫描得到自家销量趋势 + Top 竞品排名。
+
+        与 `fetch_reviews` / `fetch_supplier_quotes` 一样先做商品匹配；匹配到的 SKU 由
+        `ErpOwnSalesSource` 聚合月度订单数与贡献利润，再按贡献利润排名（同币种内比较，
+        不跨币种加总），并补上商品主数据（名称 / 类目 / 价格 / 成本 / 供应商）。
+
+        无匹配 / 无销量时返回 None，原因写入 `last_error`，由上层显式降级
+        （不冒充全市场需求趋势，也不冒充全市场竞争格局）。
+        """
         self.last_error = None
         kw = _text(keyword)
         if not kw:
@@ -205,17 +223,72 @@ class ErpSelectionData:
         if not skus:
             self.last_error = f"ERP 商品主数据匹配到 {len(products)} 条，但无可用 SKU"
             return None
-        selected = skus[: self.max_skus_for_sales]
-        payload = self._own_sales.fetch_own_store_trend(
+        payload = self._own_sales.fetch_own_store_metrics(
             skus, date_from=date_from, date_to=date_to
         )
         if payload is None:
             self.last_error = self._own_sales.last_error or "ERP 自家销量聚合为空"
             return None
         payload["matched_skus"] = skus
-        payload["skus_queried"] = payload.get("skus_with_sales") or selected
-        payload["skus_truncated"] = len(skus) > len(selected)
+        payload["skus_queried"] = payload.get("skus_with_sales") or skus[: self.max_skus_for_sales]
+        payload["skus_truncated"] = len(skus) > len(payload["skus_queried"])
+        payload["competitors"] = self._rank_own_store_competitors(products, payload)
         return payload
+
+    def _rank_own_store_competitors(
+        self, products: Sequence[Mapping[str, Any]], payload: Mapping[str, Any]
+    ) -> list[dict[str, Any]]:
+        """按贡献利润给自家同类 SKU 排名（同币种内比较，不跨币种加总）。"""
+        meta_by_sku: dict[str, dict[str, Any]] = {}
+        for product in products:
+            sku = _text(product.get("sku"))
+            if not sku:
+                continue
+            meta_by_sku.setdefault(sku.upper(), {
+                "name": _text(product.get("name")) or None,
+                "category": _text(product.get("category")) or None,
+                "brand": _text(product.get("brand")) or None,
+                "price": product.get("price"),
+                "cost": product.get("cost"),
+                "supplier_name": _text(product.get("supplier_name")) or None,
+                "status": _text(product.get("status")) or None,
+            })
+        rows = [dict(r) for r in (payload.get("per_sku") or []) if isinstance(r, Mapping)]
+        rows = [r for r in rows if not r.get("skipped") and (r.get("orders") or 0) > 0]
+        if not rows:
+            return []
+        # 同币种内比较：币种不同不得直接加总或排序
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            groups.setdefault(_text(row.get("currency")).upper() or "未标注", []).append(row)
+        ranked: list[dict[str, Any]] = []
+        for currency, group in groups.items():
+            group.sort(key=lambda r: (-(r.get("profit") or 0), -(r.get("orders") or 0)))
+            total_profit = sum(r.get("profit") or 0 for r in group)
+            total_orders = sum(r.get("orders") or 0 for r in group)
+            for index, row in enumerate(group, start=1):
+                profit = row.get("profit")
+                orders = row.get("orders") or 0
+                meta = meta_by_sku.get(_text(row.get("sku")).upper(), {})
+                ranked.append({
+                    "rank": len(ranked) + 1,
+                    "group_rank": index,
+                    "sku": row.get("sku"),
+                    "currency": row.get("currency") or currency,
+                    "metric": row.get("metric") or "orders",
+                    "orders": orders,
+                    "profit": profit,
+                    "months": row.get("months"),
+                    "profit_share_pct": (
+                        round(profit / total_profit * 100, 1)
+                        if profit is not None and total_profit else None
+                    ),
+                    "orders_share_pct": (
+                        round(orders / total_orders * 100, 1) if total_orders else None
+                    ),
+                    **meta,
+                })
+        return ranked
 
     # ------------------------------------------------------------ 供应商报价
     def fetch_supplier_quotes(

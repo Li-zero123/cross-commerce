@@ -9,7 +9,9 @@
 - 备路径：`/api/v1/sales-orders?q=<SKU>&field=sku`（实测可按 SKU 过滤），客户端聚合
   `item_list.quantity` 与 `order_time`；服务端聚合不可用时使用，分页有上限，截断显式记录；
 - 输出：月度序列 + 方向 / 增长率 / 峰值月份，判定阈值与 Google Trends 口径一致
-  （后半段均值 > 前半段 ×1.1 为上升，< ×0.9 为下降）。
+  （后半段均值 > 前半段 ×1.1 为上升，< ×0.9 为下降）；
+- 同一次扫描还产出各 SKU 的**订单数 / 贡献利润**明细（`per_sku`），供「自家 Top 竞品排名」
+  复用，不再为排名额外打一轮 ERP。
 
 口径边界（务必保留）：
 - 这是「自家经营口径」：反映本店铺在售同类 SKU 的实际销量走势，**不是**全市场需求趋势，
@@ -27,9 +29,9 @@ DEFAULT_MAX_PAGES_PER_SKU = 3
 #: 候选 SKU 上限（关键词匹配结果里很多 SKU 无真实成交，逐个探测需要设上限）
 DEFAULT_MAX_CANDIDATES = 40
 #: 实际参与聚合的 SKU 数量上限（每个有成交的 SKU 需要 1~2 次 ERP 请求，须设上限）
-DEFAULT_MAX_SKUS = 3
+DEFAULT_MAX_SKUS = 5
 #: 整体耗时预算（秒）：ERP 单 SKU 查询约 2~4 秒，超预算即停止并如实记录已取到的 SKU
-DEFAULT_TIME_BUDGET_SECONDS = 20.0
+DEFAULT_TIME_BUDGET_SECONDS = 25.0
 #: 趋势方向判定阈值（与 Google Trends 口径一致）
 UP_RATIO = 1.1
 DOWN_RATIO = 0.9
@@ -53,6 +55,30 @@ def _month_key(value: Any) -> str | None:
         if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
             return candidate
     return None
+
+
+def _parse_number(value: Any) -> float | None:
+    """解析 ERP 返回的金额/数量（形如 '1,140.47'）；无法解析返回 None。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    raw = _text(value).replace(",", "").replace("$", "").strip()
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def _currency_of(label: Any) -> str | None:
+    """从行标签 '2026-09 · USD' 中取出币种。"""
+    raw = _text(label)
+    if "·" not in raw:
+        return None
+    tail = raw.split("·", 1)[1].strip().upper()
+    return tail or None
 
 
 class ErpOwnSalesSource:
@@ -79,13 +105,18 @@ class ErpOwnSalesSource:
         self.last_error: str | None = None
 
     # ------------------------------------------------------------ 服务端月度聚合
-    def _monthly_report(self, sku: str, *, date_from: str, date_to: str) -> dict[str, float]:
-        """服务端按月聚合该 SKU 的订单数。
+    def _monthly_report(self, sku: str, *, date_from: str, date_to: str) -> dict[str, Any]:
+        """服务端按月聚合该 SKU 的订单数与贡献利润。
 
         `/sales-report?kind=profit&granularity=month&sku=<SKU>` 返回
-        `summary.rows`：["2026-09 · USD", 订单数, "贡献利润", 店铺列表]。
+        `summary.rows`：["2026-09 · USD", 订单数, "1,140.47"（贡献利润）, 店铺列表]，
+        以及 `metrics`：[["净结算（USD）", "23,430.82", "含退款与平台费用"], ...]。
         实测该订单数与 `/sales-orders?q=<SKU>&field=sku` 的订单总数一致。
+
+        一次请求同时给出「销量」与「贡献利润」两个口径，因此趋势聚合与 Top 竞品排名
+        复用同一批请求，不重复打 ERP。
         """
+        empty: dict[str, Any] = {"orders": {}, "profit": {}, "currency": None, "metrics": []}
         try:
             raw = self.erp.query_raw(
                 "sales_report",
@@ -98,23 +129,35 @@ class ErpOwnSalesSource:
             self.last_error = (
                 f"ERP sales-report 查询失败（SKU {sku}）：{type(exc).__name__}: {str(exc)[:120]}"
             )
-            return {}
+            return empty
         summary = raw.get("summary") if isinstance(raw, Mapping) else None
         rows = summary.get("rows") if isinstance(summary, Mapping) else None
-        out: dict[str, float] = {}
+        orders: dict[str, float] = {}
+        profit: dict[str, float] = {}
+        currency: str | None = None
         for row in rows or []:
             if not isinstance(row, (list, tuple)) or len(row) < 2:
                 continue
             month = _month_key(_text(row[0]).split(" ")[0])
             if month is None:
                 continue
-            try:
-                orders = float(row[1])
-            except (TypeError, ValueError):
+            orders_value = _parse_number(row[1])
+            if orders_value is None:
                 continue
-            if orders:
-                out[month] = out.get(month, 0.0) + orders
-        return out
+            if orders_value:
+                orders[month] = orders.get(month, 0.0) + orders_value
+            if len(row) > 2:
+                profit_value = _parse_number(row[2])
+                if profit_value is not None:
+                    profit[month] = profit.get(month, 0.0) + profit_value
+            currency = currency or _currency_of(row[0])
+        metrics = raw.get("metrics") if isinstance(raw, Mapping) else None
+        return {
+            "orders": orders,
+            "profit": profit,
+            "currency": currency,
+            "metrics": [list(m) for m in (metrics or []) if isinstance(m, (list, tuple))],
+        }
 
     # ------------------------------------------------------------ 客户端订单聚合
     def _has_orders(self, sku: str, *, date_from: str, date_to: str) -> bool:
@@ -198,14 +241,16 @@ class ErpOwnSalesSource:
         return units, {"scanned": scanned, "total": total, "pages": pages, "truncated": truncated}
 
     # ------------------------------------------------------------ 对外接口
-    def fetch_own_store_trend(
+    def fetch_own_store_metrics(
         self, skus: Sequence[str], *, date_from: str, date_to: str
     ) -> dict[str, Any] | None:
-        """聚合候选 SKU 的自家月度销量趋势；无销量时返回 None 并写明原因。
+        """一次 ERP 扫描同时得到「自家月度销量趋势」与「各 SKU 销量 / 贡献利润」明细。
 
         候选 SKU 通常来自关键词匹配，其中相当一部分在 ERP 中没有真实成交；
         因此按候选顺序逐个聚合，凑满 `max_skus` 个有销量的 SKU 即停止，
         避免对全部候选做无意义的分页扫描（候选上限 `max_candidates` 控制请求量）。
+
+        返回的 `per_sku` 同时供趋势聚合与 Top 竞品排名使用，避免为排名再打一轮 ERP。
         """
         self.last_error = None
         candidates: list[str] = []
@@ -231,21 +276,36 @@ class ErpOwnSalesSource:
                 break
             # 先用 limit=1 轻量探测有无成交：空 SKU 几乎瞬时返回，可低成本剔除
             if not self._has_orders(sku, date_from=date_from, date_to=date_to):
-                per_sku.append({"sku": sku, "orders": 0, "months": 0, "skipped": True})
+                per_sku.append({"sku": sku, "orders": 0, "profit": 0.0, "months": 0, "skipped": True})
                 continue
-            monthly = self._monthly_report(sku, date_from=date_from, date_to=date_to)
-            if monthly:
-                per_sku.append({"sku": sku, "orders": sum(monthly.values()), "months": len(monthly)})
+            report = self._monthly_report(sku, date_from=date_from, date_to=date_to)
+            if report["orders"]:
+                per_sku.append({
+                    "sku": sku,
+                    "metric": "orders",
+                    "orders": sum(report["orders"].values()),
+                    "profit": sum(report["profit"].values()),
+                    "months": len(report["orders"]),
+                    "currency": report.get("currency"),
+                })
                 used.append(sku)
-                for month, orders in monthly.items():
+                for month, orders in report["orders"].items():
                     merged[month] = merged.get(month, 0.0) + orders
                 if len(used) >= self.max_skus:
                     break
                 continue
-            # 服务端聚合不可用时回退客户端订单聚合（可给出件数口径）
+            # 服务端聚合不可用时回退客户端订单聚合（只给件数口径，无利润）
             units, meta = self._units_by_month(sku, date_from=date_from, date_to=date_to)
             truncated_any = truncated_any or bool(meta.get("truncated"))
-            per_sku.append({"sku": sku, "orders": sum(units.values()), "months": len(units), **meta})
+            per_sku.append({
+                "sku": sku,
+                "metric": "units",
+                "orders": sum(units.values()),
+                "profit": None,
+                "months": len(units),
+                "currency": None,
+                **meta,
+            })
             if units:
                 used.append(sku)
                 source = SOURCE_LABEL_FALLBACK
@@ -259,25 +319,38 @@ class ErpOwnSalesSource:
                 + ("；已达耗时预算" if budget_exhausted else "")
             )
             return None
-        series = [{"date": month, "value": round(merged[month], 1)} for month in sorted(merged)]
         direction, growth, formula, peak_months, evidence = trend_from_monthly(merged)
-        return {
-            "series": series,
-            "months": len(series),
+        trend = {
+            "series": [{"date": month, "value": round(merged[month], 1)} for month in sorted(merged)],
+            "months": len(merged),
             "direction": direction,
             "growth": growth,
             "peak_months": peak_months,
             "formula": formula,
             "evidence": evidence,
+        }
+        return {
+            **trend,
+            "trend": trend,
             "source": source,
             "caliber": "own_store",
             "per_sku": per_sku,
             "skus_with_sales": used,
+            "skus_queried": candidates[: self.max_candidates],
             "truncated": truncated_any,
             "budget_exhausted": budget_exhausted,
             "elapsed_seconds": round(time.monotonic() - started, 1),
             "window": [date_from, date_to],
         }
+
+    def fetch_own_store_trend(
+        self, skus: Sequence[str], *, date_from: str, date_to: str
+    ) -> dict[str, Any] | None:
+        """聚合候选 SKU 的自家月度销量趋势（兼容入口；数据取自 `fetch_own_store_metrics`）。"""
+        payload = self.fetch_own_store_metrics(skus, date_from=date_from, date_to=date_to)
+        if payload is None:
+            return None
+        return payload
 
 
 def trend_from_monthly(

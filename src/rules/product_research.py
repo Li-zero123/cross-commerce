@@ -1604,6 +1604,15 @@ def _unknown(value: Any) -> str:
     return "未知" if value is None else str(value)
 
 
+def _count_text(value: Any) -> str:
+    """计数类数值展示：整数去掉小数尾巴（852.0 → 852）。"""
+    if value is None:
+        return "未知"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 def build_research_report(
     *,
     keyword: str,
@@ -1699,7 +1708,7 @@ def build_research_report(
         lines += [
             "",
             "### ERP 自家经营口径趋势（补充证据，不参与五维评分）",
-            f"- 口径：{own.get('source') or 'ERP 自家销量'}；匹配 SKU {len(matched)} 个"
+            f"- 口径：{own.get('source') or 'ERP 自家销量'}；参与聚合 SKU {len(matched)} 个"
             + (f"（{'、'.join(str(s) for s in matched[:5])}）" if matched else "")
             + f"；窗口 {'~'.join(str(w) for w in (own.get('window') or [])) or '—'}",
             f"- 自家销量方向：{_unknown(own.get('direction'))}；前后半段均值变化：{_unknown(own.get('growth'))}%；"
@@ -1749,6 +1758,36 @@ def build_research_report(
                 f"预估月销 {_unknown(row.get('estimated_monthly_sales'))}｜完整度 {_unknown(row.get('listing_quality_score'))}"
             )
         lines.append("- 解读边界：预估月销按 BSR 启发式估算（15000/√BSR），非真实销量；未抽样详情行不计算页面完整度。")
+    # 自家经营口径 Top 竞品：即使公开站竞品阶段降级也要展示（这是 ERP 真实经营数据）
+    own = (stage.data.get("own_store_competitors") if stage else None)
+    if own and (own.get("competitors") or []):
+        lines += [
+            "",
+            "### ERP 自家经营口径 Top 竞品（补充证据，不参与竞争维度评分）",
+            f"- 口径：{own.get('source') or 'ERP 自家销量/利润'}；"
+            f"关键词匹配 SKU {len(own.get('matched_skus') or [])} 个，"
+            f"参与聚合 {len(own.get('skus_queried') or [])} 个，进入排名 {own.get('count', 0)} 个",
+            "",
+            "| 排名 | SKU | 商品 | 类目 | 订单数 | 贡献利润 | 利润占比 | 订单占比 |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for row in (own.get("competitors") or [])[:8]:
+            profit = row.get("profit")
+            profit_text = (
+                f"{profit:.2f} {row.get('currency')}" if isinstance(profit, (int, float)) else "—"
+            )
+            lines.append(
+                f"| {row.get('rank')} | {row.get('sku') or '—'} | {row.get('name') or '—'} | "
+                f"{row.get('category') or '—'} | {_count_text(row.get('orders'))} | {profit_text} | "
+                f"{_unknown(row.get('profit_share_pct'))}% | {_unknown(row.get('orders_share_pct'))}% |"
+            )
+        lines += [
+            "- 解读边界：这是**本店铺在售同类 SKU** 的实际销量与贡献利润排名（自家经营口径），"
+            "**不等同全市场竞争格局**（不代表其他卖家），不参与竞争维度加权评分；"
+            "贡献利润未扣广告、头程、税费与管理费用，占比按同币种内计算。",
+        ]
+        if own.get("budget_exhausted"):
+            lines.append("- 截断说明：已达 ERP 查询耗时预算，排名仅含预算内取到的 SKU。")
     lines.append("")
 
     # ---- 评论洞察

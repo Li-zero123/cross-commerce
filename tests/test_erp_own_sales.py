@@ -175,6 +175,101 @@ def test_selection_data_matches_products_before_own_store_trend():
     assert [k for k, _ in erp2.calls] == ["products"]
 
 
+# ------------------------------------------------------------------ 自家 Top 竞品排名
+def _monthly_rows_with_profit(pairs):
+    """pairs: [(month, orders, profit_str)]"""
+    return [[f"{month} · USD", orders, profit, "MIMI Apparel US"] for month, orders, profit in pairs]
+
+
+def test_source_parses_profit_amounts_and_currency_from_report_rows():
+    erp = FakeOwnSalesErp(
+        monthly={"TEE-RD-S": _monthly_rows_with_profit([
+            ("2026-01", 10, "1,140.47"), ("2026-02", 12, "2,340.17"),
+        ])},
+        order_counts={"TEE-RD-S": 22},
+    )
+    payload = ErpOwnSalesSource(erp).fetch_own_store_metrics(
+        ["TEE-RD-S"], date_from="2026-01-01", date_to="2026-04-30"
+    )
+    assert payload is not None
+    row = payload["per_sku"][0]
+    assert row["profit"] == pytest.approx(1140.47 + 2340.17)
+    assert row["currency"] == "USD"
+    assert row["metric"] == "orders"
+
+
+def test_selection_data_ranks_own_store_skus_by_contribution_profit():
+    erp = FakeOwnSalesErp(
+        products=[
+            {"sku": "TEE-OL-L", "name": "纯棉T恤 橄榄绿 L", "category": "服装/女装",
+             "price": 60.0, "cost": 18.0, "brand": "远帆"},
+            {"sku": "TEE-OL-M", "name": "纯棉T恤 橄榄绿 M", "category": "服装/女装",
+             "price": 60.0, "cost": 18.0, "brand": "远帆"},
+        ],
+        monthly={
+            "TEE-OL-L": _monthly_rows_with_profit([("2026-01", 10, "1,000.00")]),
+            "TEE-OL-M": _monthly_rows_with_profit([("2026-01", 30, "900.00")]),
+        },
+        order_counts={"TEE-OL-L": 10, "TEE-OL-M": 30},
+    )
+    payload = ErpSelectionData(erp).fetch_own_store_metrics(
+        "纯棉", date_from="2026-01-01", date_to="2026-04-30"
+    )
+    assert payload is not None
+    rows = payload["competitors"]
+    # 利润高者排前（订单少但单均利润高）
+    assert [r["sku"] for r in rows] == ["TEE-OL-L", "TEE-OL-M"]
+    assert rows[0]["rank"] == 1 and rows[1]["rank"] == 2
+    assert rows[0]["profit"] == pytest.approx(1000.0)
+    assert rows[0]["profit_share_pct"] == pytest.approx(1000 / 1900 * 100, abs=0.05)
+    assert rows[0]["orders_share_pct"] == pytest.approx(10 / 40 * 100, abs=0.05)
+    # 商品主数据补齐
+    assert rows[0]["name"] == "纯棉T恤 橄榄绿 L"
+    assert rows[0]["category"] == "服装/女装"
+
+
+def test_own_store_ranking_never_mixes_currencies():
+    """不同币种的 SKU 不得直接加总或互相比占比。"""
+    class _MixedCurrencyErp(FakeOwnSalesErp):
+        def query_raw(self, key, params=None):
+            if key == "sales_report":
+                sku = str((params or {}).get("sku") or "")
+                currency = "USD" if sku == "A-1" else "CNY"
+                rows = [
+                    [f"2026-01 · {currency}", 10, "100.00", "store"],
+                    [f"2026-02 · {currency}", 10, "100.00", "store"],
+                ]
+                return {"summary": {"headers": [], "rows": rows}}
+            return super().query_raw(key, params)
+
+    erp = _MixedCurrencyErp(
+        products=[{"sku": "A-1", "name": "纯棉T恤 A"}, {"sku": "B-1", "name": "纯棉T恤 B"}],
+        order_counts={"A-1": 20, "B-1": 20},
+    )
+    payload = ErpSelectionData(erp).fetch_own_store_metrics(
+        "纯棉", date_from="2026-01-01", date_to="2026-04-30"
+    )
+    assert payload is not None
+    rows = payload["competitors"]
+    assert {r["currency"] for r in rows} == {"USD", "CNY"}
+    # 同币种内占比各自为 100%，不得跨币种混合
+    for r in rows:
+        assert r["profit_share_pct"] == pytest.approx(100.0)
+        assert r["orders_share_pct"] == pytest.approx(100.0)
+
+
+def test_own_store_ranking_absent_without_sales():
+    erp = FakeOwnSalesErp(
+        products=[{"sku": "A-1", "name": "T恤"}], monthly={}, order_counts={},
+    )
+    adapter = ErpSelectionData(erp)
+    payload = adapter.fetch_own_store_metrics(
+        "T恤", date_from="2026-01-01", date_to="2026-04-30"
+    )
+    assert payload is None
+    assert "均无成交" in (adapter.last_error or "")
+
+
 # ------------------------------------------------------------------ Agent 口径隔离
 class _FakeAmazon:
     last_error = ""
@@ -217,6 +312,23 @@ class _FakeOwnStoreErp:
         }
 
 
+class _FakeOwnStoreMetricsErp(_FakeOwnStoreErp):
+    """Agent 层 ERP 假件：提供自家销量趋势 + Top 竞品排名。"""
+
+    def fetch_own_store_metrics(self, keyword, *, date_from, date_to):
+        base = self.fetch_own_store_trend(keyword, date_from=date_from, date_to=date_to)
+        if base is None:
+            return None
+        return {
+            **base,
+            "competitors": [
+                {"rank": 1, "sku": "TEE-RD-S", "name": "纯棉圆领T恤", "category": "服装/女装",
+                 "orders": 60, "profit": 1200.0, "currency": "USD",
+                 "profit_share_pct": 100.0, "orders_share_pct": 100.0, "months": 4},
+            ],
+        }
+
+
 def test_own_store_trend_is_attached_as_supplement_without_changing_market_direction():
     agent = ProductResearchAgent(
         amazon_source=_FakeAmazon(), trends_source=_FakeTrends(),
@@ -234,6 +346,47 @@ def test_own_store_trend_is_attached_as_supplement_without_changing_market_direc
     # 报告中必须标明口径，且不参与五维评分
     assert "ERP 自家经营口径趋势" in run.report_markdown
     assert "不等同全市场需求趋势" in run.report_markdown
+
+
+def test_own_store_top_competitors_are_attached_without_changing_scores():
+    """自家 Top 竞品排名只作补充证据：竞品统计与五维评分均不受影响。"""
+    agent = ProductResearchAgent(
+        amazon_source=_FakeAmazon(), trends_source=_FakeTrends(),
+        erp_data=_FakeOwnStoreMetricsErp(),
+    )
+    run = agent.run(ResearchRequest(keyword="纯棉"))
+    competitor = run.stage("competitor")
+    own = competitor.data["own_store_competitors"]
+    assert own["caliber"] == "own_store"
+    assert own["count"] == 1
+    assert own["competitors"][0]["sku"] == "TEE-RD-S"
+    assert own["competitors"][0]["profit"] == 1200.0
+    # 公开站竞品统计不受影响
+    assert competitor.data.get("competitor_count") == 0
+    # 报告单列小节并标明口径边界
+    assert "ERP 自家经营口径 Top 竞品" in run.report_markdown
+    assert "不等同全市场竞争格局" in run.report_markdown
+
+    # 无 ERP 时评分完全一致（自家口径不参与五维加权）
+    plain = ProductResearchAgent(
+        amazon_source=_FakeAmazon(), trends_source=_FakeTrends(),
+    ).run(ResearchRequest(keyword="纯棉"))
+    score_with = run.stage("score").data
+    score_without = plain.stage("score").data
+    assert score_with["dimension_scores"] == score_without["dimension_scores"]
+    assert score_with["grade"] == score_without["grade"]
+    assert score_with["coverage_weight_pct"] == score_without["coverage_weight_pct"]
+
+
+def test_legacy_adapter_without_metrics_still_gets_trend():
+    """旧适配器只提供 fetch_own_store_trend 时仍能挂上趋势（向后兼容）。"""
+    agent = ProductResearchAgent(
+        amazon_source=_FakeAmazon(), trends_source=_FakeTrends(),
+        erp_data=_FakeOwnStoreErp(),
+    )
+    run = agent.run(ResearchRequest(keyword="纯棉"))
+    assert run.stage("trend").data["own_store_trend"]["direction"] == "up"
+    assert "own_store_competitors" not in run.stage("competitor").data
 
 
 # ------------------------------------------------------------------ 写侧受控开关
