@@ -1,7 +1,8 @@
 """ERP HTTP 客户端：token 获取/刷新、Bearer 注入、白名单校验、分页、重试与错误封套解析。
 
 凭据（appId/appSecret）只保存在内存属性中，不写日志、不出现在 repr/异常消息。
-本客户端只包含只读 GET 能力 + 认证 POST；不提供任何采购写接口（写侧已确认不启用）。
+能力：只读 GET（27 个契约）+ 认证 POST + 采购单写 POST（写侧默认不启用，由
+`ERP_WRITE_SIDE_ENABLED` 开关与调用方幂等控制；POST 不自动重试，避免重复建单）。
 """
 from __future__ import annotations
 
@@ -143,6 +144,50 @@ class ERPClient:
             meta=meta,
         )
 
+    # ------------------------------------------------------------------ 写侧（采购单）
+    def post_json(
+        self,
+        contract_key: str,
+        payload: Mapping[str, Any] | None = None,
+        *,
+        path_params: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """调用写接口（POST）并返回完整 JSON。
+
+        与只读 GET 的差异：不自动重试（非幂等 POST 重试可能重复建单），
+        由调用方先做幂等查询再决定是否重试；401 会刷新 token 重试一次。
+        """
+        with timed("erp_write", contract_key) as slot:
+            try:
+                contract = get_contract(contract_key)
+                if contract.method != "POST":
+                    raise ERPValidationError(f"接口 {contract.key} 为 {contract.method}，不能通过 post_json 调用")
+                body = contract.validate_payload(payload)
+                url = f"{self._base_url}{contract.format_path(**(path_params or {}))}"
+                refreshed = False
+                while True:
+                    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+                    if contract.auth == "bearer":
+                        headers["Authorization"] = f"Bearer {self._ensure_token()}"
+                    resp = self._send("POST", url, json_body=body, headers=headers, retry=False)
+                    if resp.status_code == 401 and contract.auth == "bearer" and not refreshed:
+                        refreshed = True
+                        self.invalidate_token()
+                        self._logger.info("ERP 写接口返回 401，刷新 token 后重试一次: %s", contract.path)
+                        continue
+                    break
+                parsed = self._parse_json(resp, contract.path)
+                if resp.status_code not in (200, 201):
+                    self._raise_http_error(resp.status_code, parsed, contract.path)
+                if isinstance(parsed, dict) and "code" in parsed and parsed.get("code") not in (0, 200, None):
+                    self._raise_business_error(parsed.get("code"), parsed.get("message"), resp.status_code, contract.path)
+                if not isinstance(parsed, dict):
+                    raise ERPParseError(f"接口 {contract.path} 响应顶层不是 JSON 对象", path=contract.path)
+                return parsed
+            except Exception:
+                slot["status"] = "error"
+                raise
+
     def health(self) -> dict[str, Any]:
         return self.get_raw("health")
 
@@ -181,8 +226,9 @@ class ERPClient:
         params: Mapping[str, Any] | None = None,
         json_body: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
+        retry: bool = True,
     ) -> Any:
-        attempts = self._max_retries + 1
+        attempts = (self._max_retries + 1) if retry else 1
         last_error: Exception | None = None
         for attempt in range(attempts):
             started = self._time()

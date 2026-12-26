@@ -1344,21 +1344,46 @@ def score_product(
     )
     grade, action = "D", "abandon"
     action_labels = {"go": "建议进入", "caution": "谨慎评估", "abandon": "建议放弃"}
+    coverage_weight_pct = (
+        (weight_sum * Decimal("100")).quantize(Decimal("0.01")) if weight_sum > 0 else Decimal("0.00")
+    )
+    raw_grade = grade
+    rating_note: str | None = None
+    coverage_limited = False
     if total is not None:
         for letter, (threshold, _) in sorted(grade_map.items(), key=lambda kv: -kv[1][0]):
             if total >= Decimal(threshold):
                 grade = letter
                 break
+        raw_grade = grade
+        # 覆盖权重不足 50%（如仅利润 1 个维度）时不给 A/B 级：等级封顶 C（谨慎），避免"仅 1/5 维度却强烈推荐"
+        if coverage_weight_pct < Decimal("50"):
+            coverage_limited = True
+            if grade in ("A", "B"):
+                grade = "C"
+                rating_note = (
+                    f"仅覆盖 {len(known)}/{len(WEIGHTS)} 维度（权重覆盖 {coverage_weight_pct}%，低于 50%），"
+                    f"等级由 {raw_grade} 封顶为 C（谨慎）；结论仅供参考，需补齐数据后复评"
+                )
+            else:
+                rating_note = (
+                    f"仅覆盖 {len(known)}/{len(WEIGHTS)} 维度（权重覆盖 {coverage_weight_pct}%，低于 50%），"
+                    "结论仅供参考，需补齐数据后复评"
+                )
         action = {"A": "go", "B": "go", "C": "caution", "D": "abandon"}[grade]
     data = {
         "total_score": str(total) if total is not None else None,
         "grade": grade,
+        "raw_grade": raw_grade,
         "action": action,
         "action_label": action_labels[action],
         "weights": {k: str(v) for k, v in WEIGHTS.items()},
         "dimension_scores": {k: str(known[k]) if k in known else None for k in WEIGHTS},
         "covered_dimensions": len(known),
         "total_dimensions": len(WEIGHTS),
+        "coverage_weight_pct": str(coverage_weight_pct),
+        "coverage_limited": coverage_limited,
+        "rating_note": rating_note,
         "missing_dimensions": [DIMENSION_LABELS[k] for k in missing],
         "coverage_note": (
             f"仅覆盖 {len(known)}/{len(WEIGHTS)} 维度；缺失维度已排除分母，未按 0 分计"
@@ -1370,7 +1395,8 @@ def score_product(
     return StageResult(
         "score", "ok", confidence, "五维加权评分模型", None, data,
         Evidence("五维加权评分模型",
-                 f"总分 {total}（{data['coverage_note']}）→ {grade} / {action_labels[action]}", confidence),
+                 f"总分 {total}（{data['coverage_note']}）→ {grade} / {action_labels[action]}"
+                 + (f"；{rating_note}" if rating_note else ""), confidence),
     )
 
 
@@ -1561,6 +1587,7 @@ def build_score_stage(
     decision = (
         f"综合总分 {total}（{base.data.get('grade')} 级 · {base.data.get('grade_label')}）"
         f"→ {base.data.get('action_label')}；{base.data.get('coverage_note')}"
+        + (f"；{base.data.get('rating_note')}" if base.data.get("rating_note") else "")
         if total is not None
         else f"无可用维度，未生成总分；{base.data.get('coverage_note')}"
     )
@@ -1615,6 +1642,8 @@ def build_research_report(
             f"- 综合评分：{sd.get('total_score')} 分（{sd.get('grade')} 级 · {sd.get('grade_label')}）"
             f"→ {sd.get('action_label') or sd.get('action')}；{sd.get('coverage_note')}"
         )
+        if sd.get("rating_note"):
+            lines.append(f"- 评分限制：{sd.get('rating_note')}")
     elif aborted_reason:
         lines.append(f"- 流程提前终止，未生成综合评分：{aborted_reason}")
     else:
@@ -1651,10 +1680,11 @@ def build_research_report(
     lines += ["## 趋势分析", ""]
     stage = stages_by.get("trend")
     gate = not_available(stage)
+    d = stage.data if stage is not None else {}
+    own = d.get("own_store_trend") if isinstance(d, dict) else None
     if gate:
         lines.append(gate)
     else:
-        d = stage.data
         peaks = ", ".join(str(p.get("label")) for p in (d.get("peak_months") or [])) or "无"
         lines += [
             f"- 趋势方向：{_unknown(d.get('direction'))}；前后半段均值变化：{_unknown(d.get('growth'))}%；"
@@ -1663,6 +1693,23 @@ def build_research_report(
             f"- 计算依据：{d.get('formula') or d.get('note') or '前后半段均值对比（>1.1 上升 / <0.9 下降）'}",
             "- 解读边界：Google Trends 为相对热度指数，不等同于销售额；数据不可获取时的 stable 表示证据不足。",
         ]
+    if own:
+        own_peaks = ", ".join(str(p.get("label")) for p in (own.get("peak_months") or [])) or "无"
+        matched = own.get("skus_queried") or own.get("matched_skus") or []
+        lines += [
+            "",
+            "### ERP 自家经营口径趋势（补充证据，不参与五维评分）",
+            f"- 口径：{own.get('source') or 'ERP 自家销量'}；匹配 SKU {len(matched)} 个"
+            + (f"（{'、'.join(str(s) for s in matched[:5])}）" if matched else "")
+            + f"；窗口 {'~'.join(str(w) for w in (own.get('window') or [])) or '—'}",
+            f"- 自家销量方向：{_unknown(own.get('direction'))}；前后半段均值变化：{_unknown(own.get('growth'))}%；"
+            f"峰值月份：{own_peaks}",
+            f"- 计算依据：{own.get('formula') or '—'}",
+            "- 解读边界：反映本店铺在售同类 SKU 的实际销量走势，属自家经营口径，"
+            "**不等同全市场需求趋势**，不参与五维加权评分，也不触发趋势下行提前终止。",
+        ]
+        if own.get("truncated"):
+            lines.append("- 截断说明：ERP 订单扫描达到页数上限，序列为部分数据。")
     lines.append("")
 
     # ---- 类目穿透
@@ -1845,8 +1892,10 @@ def build_research_report(
         lines += [
             f"- 总分：{_unknown(d.get('total_score'))}；等级：{d.get('grade')}（{d.get('grade_label')}）；"
             f"推荐动作：{d.get('action')}（{d.get('action_label') or d.get('action')}）",
-            f"- 覆盖度：{d.get('covered_dimensions')}/{d.get('total_dimensions')}；{d.get('coverage_note')}",
+            f"- 覆盖度：{d.get('covered_dimensions')}/{d.get('total_dimensions')}"
+            f"（权重覆盖 {d.get('coverage_weight_pct')}%）；{d.get('coverage_note')}",
             f"- 结论：{d.get('decision_summary') or d.get('coverage_note')}",
+            *([f"- 评分限制：{d.get('rating_note')}"] if d.get("rating_note") else []),
             "",
             "| 维度 | 权重 | 得分 | 评分理由 |",
             "|---|---|---|---|",

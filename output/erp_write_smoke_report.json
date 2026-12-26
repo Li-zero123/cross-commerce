@@ -1,0 +1,115 @@
+{
+  "started_at": "2026-12-26T08:32:03+00:00",
+  "order_sn": "PO-LINK-20261226083203",
+  "idempotency_key": "LINK-20261226083203",
+  "steps": [
+    {
+      "step": "suppliers_probe",
+      "ok": true,
+      "total": 26
+    },
+    {
+      "step": "create",
+      "ok": true,
+      "receipt": {
+        "po_no": "PO-LINK-20261226083203",
+        "status": "confirmed",
+        "mode": "erp",
+        "erp_written": true,
+        "message": "已写入 ERP 采购单",
+        "written_at": "2026-12-26T08:32:04+00:00",
+        "external_order_sn": "PO-LINK-20261226083203",
+        "external_id": 1851,
+        "erp_status_text": "待提交",
+        "idempotent_hit": false,
+        "idempotency_key": "LINK-20261226083203",
+        "request_payload": {
+          "order_sn": "PO-LINK-20261226083203",
+          "custom_order_sn": "LINK-20261226083203",
+          "supplier_name": "杭州青缇针织有限公司",
+          "order_time": "2026-12-26",
+          "purchase_currency": "CNY",
+          "amount": 39.0,
+          "purchase_user": "link-test",
+          "remark": "补货 Agent｜PO PO-LINK-20261226083203｜幂等键 LINK-20261226083203",
+          "item_list": [
+            {
+              "sku": "TEE-RD-S",
+              "quantity": 1,
+              "price": 39.0,
+              "amount": 39.0
+            }
+          ],
+          "planned_arrival": "2026-12-26"
+        },
+        "erp_response": {
+          "id": 1851,
+          "tenant_id": 1,
+          "order_sn": "PO-LINK-20261226083203",
+          "custom_order_sn": "LINK-20261226083203",
+          "supplier_id": null,
+          "supplier_name": "杭州青缇针织有限公司",
+          "warehouse_name": null,
+          "status_text": "待提交",
+          "order_time": "2026-12-26",
+          "purchase_currency": "CNY",
+          "amount": 39.0,
+          "item_list": [
+            {
+              "sku": "TEE-RD-S",
+              "quantity": 1,
+              "price": 39.0,
+              "amount": 39.0
+            }
+          ],
+          "created_at": "2026-12-26T08:32:04+00:00",
+          "updated_at": "2026-12-26T08:32:04+00:00",
+          "purchase_user": "link-test",
+          "planned_arrival": "2026-12-26",
+          "payment_status": "未付款",
+          "tax_rate": 0.0,
+          "remark": "补货 Agent｜PO PO-LINK-20261226083203｜幂等键 LINK-20261226083203",
+          "freight": 0.0,
+          "other_fee": 0.0,
+          "allocation_method": null,
+          "logistics_provider": null,
+          "tracking_no": null,
+          "qc_type": null,
+          "received_qty": 0,
+          "pending_qty": 0,
+          "payment_plan": null,
+          "source_plan_no": null
+        }
+      }
+    },
+    {
+      "step": "readback",
+      "ok": true,
+      "order_sn": "PO-LINK-20261226083203",
+      "status_text": "待提交",
+      "amount": 39.0,
+      "item_list": [
+        {
+          "sku": "TEE-RD-S",
+          "quantity": 1,
+          "price": 39.0,
+          "amount": 39.0
+        }
+      ]
+    },
+    {
+      "step": "idempotent_retry",
+      "ok": true,
+      "po_no": "PO-LINK-20261226083203",
+      "idempotent_hit": true
+    },
+    {
+      "step": "void",
+      "ok": true,
+      "code": 0,
+      "status_text": "已作废"
+    }
+  ],
+  "ok": true,
+  "finished_at": "2026-12-26T08:32:05+00:00"
+}

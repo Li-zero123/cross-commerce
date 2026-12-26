@@ -86,6 +86,12 @@ def _fake_data() -> dict:
         "shipments": [
             {"shipment_id": "SHP-1", "shipment_name": "补货 SKU-X", "expected_arrival_date": "2026-03-20"},
         ],
+        "purchase_orders": [
+            {"order_sn": "PO-1", "supplier_name": "SUP-1", "status_text": "已完成",
+             "item_list": [{"sku": "SKU-X", "quantity": 10, "price": 9.5}]},
+            {"order_sn": "PO-2", "supplier_name": "SUP-2", "status_text": "已完成",
+             "item_list": [{"sku": "OTHER", "quantity": 5, "price": 1.0}]},
+        ],
     }
 
 
@@ -103,8 +109,11 @@ def test_pull_snapshot_only_reads_allowed_datasets_and_filters_orders(tmp_path):
     called = {k for k, _ in erp.calls}
     assert called == {
         "sales_orders", "products", "replenishment", "inventory",
-        "supplier_quotes", "suppliers", "sales_policies", "inventory_aging",
+        "supplier_quotes", "suppliers", "sales_policies", "inventory_aging", "purchase_orders",
     }
+    # 历史采购单按 item_list.sku 过滤后保留
+    assert meta["purchase_orders_scanned"] == 2 and meta["purchase_orders_kept"] == 1
+    assert meta["datasets"]["purchase_orders"] == 1
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert payload["meta"]["kind"] == "erp_replenishment_snapshot"
     assert all(

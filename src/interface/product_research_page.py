@@ -136,6 +136,35 @@ def _render_research_stage(stage: Any) -> None:
                 st.caption(f"计算依据：{d['formula']}")
             if d.get("note"):
                 st.caption(d["note"])
+            own = d.get("own_store_trend")
+            if own:
+                st.markdown("##### ERP 自家经营口径趋势（补充证据，不参与五维评分）")
+                o1, o2, o3 = st.columns(3)
+                o1.metric("自家销量方向", str(own.get("direction")))
+                o2.metric(
+                    "前后半段均值变化",
+                    f"{own.get('growth')}%" if own.get("growth") is not None else "未知",
+                )
+                o3.metric("月度点数", str(own.get("months") or "—"))
+                matched = own.get("skus_queried") or own.get("matched_skus") or []
+                st.caption(
+                    f"来源：{own.get('source') or 'ERP 自家销量'}；匹配 SKU {len(matched)} 个"
+                    + (f"（{'、'.join(str(s) for s in matched[:5])}）" if matched else "")
+                    + f"；窗口 {'~'.join(str(w) for w in (own.get('window') or [])) or '—'}"
+                )
+                if own.get("series"):
+                    import plotly.express as px
+                    odf = pd.DataFrame(own["series"])
+                    st.plotly_chart(
+                        px.line(odf, x="date", y="value", title="ERP 自家月度销量（自家经营口径）"),
+                        width="stretch",
+                    )
+                if own.get("formula"):
+                    st.caption(f"计算依据：{own['formula']}")
+                st.caption(
+                    "解读边界：反映本店铺在售同类 SKU 的实际销量走势，属自家经营口径，"
+                    "不等同全市场需求趋势；不参与五维加权评分，也不触发趋势下行提前终止。"
+                )
         elif stage.stage == "competitor":
             def _bsr_text(row: dict[str, Any]) -> str:
                 bsr = row.get("bsr_primary")
@@ -389,6 +418,8 @@ def _render_research_stage(stage: Any) -> None:
             if d.get("below_target"):
                 st.error(f'利润率 {d.get("margin_pct")}% 低于目标 {d.get("target_margin_pct")}%，提前终止')
         elif stage.stage == "score":
+            if d.get("coverage_limited"):
+                st.warning(d.get("rating_note") or "覆盖维度不足，评分仅供参考，需补齐数据后复评")
             c1, c2, c3 = st.columns(3)
             c1.metric("综合总分", d.get("total_score") or "未知")
             c2.metric("等级 / 建议", f"{d.get('grade')} / {d.get('action_label') or d.get('action')}")
@@ -640,8 +671,17 @@ def _render_research_pipeline_tab(services: dict[str, Any]) -> None:
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("流程状态", run.status)
     c2.metric("显式降级步骤", f"{degraded_count}/9")
-    c3.metric("综合总分", (score_stage.data.get("total_score") or "未评分") if score_stage else "未评分")
+    c3.metric(
+        "综合总分",
+        ((score_stage.data.get("total_score") or "未评分") + f" · {score_stage.data.get('grade')} 级")
+        if score_stage and score_stage.data.get("total_score") else "未评分",
+    )
     c4.metric("缓存命中", len(run.cache_hits))
+    if score_stage is not None and score_stage.data.get("coverage_limited"):
+        st.warning(
+            "外部数据源受限，多数维度未取得数据（如 Amazon 触发风控验证码、Google Trends 不可达或 1688 无结果）；"
+            + str(score_stage.data.get("rating_note") or "评分仅供参考，请补齐数据后复评")
+        )
     if run.aborted_reason:
         st.warning(f"提前终止：{run.aborted_reason}")
     if run.cache_hits:
@@ -838,6 +878,12 @@ def _render_research_chat_tab(services: dict[str, Any]) -> None:
             c1.metric("流程状态", run.status)
             c2.metric("显式降级步骤", f"{sum(1 for s in run.stages if getattr(s, 'degraded', False))}/9")
             c3.metric("缓存命中", len(run.cache_hits))
+            _score = run.stage("score")
+            if _score is not None and _score.data.get("coverage_limited"):
+                st.warning(
+                    "外部数据源受限，多数维度未取得数据（如 Amazon 触发风控验证码、Google Trends 不可达或 1688 无结果）；"
+                    + str(_score.data.get("rating_note") or "评分仅供参考，请补齐数据后复评")
+                )
             st.info("九步结果、证据表与报告已同步到「九步选品调研」页签；下方可展开查看 Markdown 报告。")
             with st.expander("Markdown 调研报告（同步自九步调研）", expanded=False):
                 st.markdown(run.report_markdown)

@@ -2,11 +2,11 @@
 
 - 工作台首页：3 个 Agent 卡片与快捷任务入口、待审批摘要、最近运行（来自跨 Agent 运行索引）；
 - 审批中心：集中列出智能供应链采购单审批单，approver 角色批准/驳回，planner 触发 resume
-  （权威校验 → 写 PO 本地打桩 erp_written=False → 审批单 EXECUTED → 到货跟踪）；
+  （权威校验 → 写 PO（写侧关闭时本地打桩 erp_written=False，开启时真实写入 ERP）→ 审批单 EXECUTED → 到货跟踪）；
 - 全局审计：3 个 Agent 运行记录 + 智能供应链动作账本，按 Agent / 动作 / 风险 / 结果 /
   策略版本 / 时间过滤与聚合；导出中心提供 JSON 下载。
 
-只读展示与本地状态索引，不向 ERP 写任何数据；写回仍走本地打桩。
+只读展示与本地状态索引；仅在写侧显式开启且经审批后，才向 ERP 写入采购单。
 """
 from __future__ import annotations
 
@@ -30,6 +30,11 @@ from src.agents.run_index import (  # noqa: E402
     AGENT_RESEARCH,
     AGENT_SUPPLY,
     needs_attention,
+)
+from src.interface.write_side import (  # noqa: E402
+    WRITE_SIDE_SESSION_KEY,
+    resolve_purchase_writer,
+    write_side_state,
 )
 
 HOME_PAGE = "工作台首页"
@@ -155,8 +160,10 @@ def render_home_page(services: dict[str, Any]) -> None:
     last_updated = str(records[0].get("updated_at") or "—")[:19].replace("T", " ") if records else "—"
 
     st.header("工作台首页")
+    _ws = write_side_state(services["settings"], session_flag=st.session_state.get(WRITE_SIDE_SESSION_KEY))
     st.caption(
-        "3 Agent 首期（智能供应链 / 选品分析 / 财务对账）· 关键决策人工把关 · ERP 只读、写侧不启用（采购单写回为本地打桩）"
+        "3 Agent 首期（智能供应链 / 选品分析 / 财务对账）· 关键决策人工把关 · ERP 只读契约已接入 · "
+        + ("写侧已开启（采购单真实写入 ERP）" if _ws["mode"] == "erp" else "写侧未启用（采购单写回为本地打桩）")
     )
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("运行记录", summary["total"])
@@ -219,7 +226,7 @@ def render_home_page(services: dict[str, Any]) -> None:
             ]),
             hide_index=True, width="stretch",
         )
-        st.caption("审批需 approver 角色；批准后由 planner 触发 resume（权威校验 + 写 PO 本地打桩 + 到货跟踪）。")
+        st.caption("审批需 approver 角色；批准后由 planner 触发 resume（权威校验 + 写 PO + 到货跟踪）。")
     else:
         st.caption("暂无待审批采购单：在「智能供应链 Agent → 1. 补货决策」运行后生成。")
 
@@ -249,18 +256,26 @@ def render_home_page(services: dict[str, Any]) -> None:
 
 def render_approval_page(services: dict[str, Any]) -> None:
     agent = services["agent"]
+    _ws = write_side_state(services["settings"], session_flag=st.session_state.get(WRITE_SIDE_SESSION_KEY))
     st.header("审批中心")
     st.caption(
         "集中处理智能供应链采购单审批（本地状态检查点）：仅 approver 角色可批准/驳回，审批人须在审批链内；"
-        "resume 由 planner 触发（权威校验 → 写 PO 本地打桩 erp_written=False → 审批单 EXECUTED → 到货跟踪）；"
-        "每次批准/驳回/执行入动作账本。"
+        + (
+            "resume 由 planner 触发（权威校验 → 写 PO 真实写入 ERP → 审批单 EXECUTED → 到货跟踪）；"
+            if _ws["mode"] == "erp" else
+            "resume 由 planner 触发（权威校验 → 写 PO 本地打桩 erp_written=False → 审批单 EXECUTED → 到货跟踪）；"
+        )
+        + "每次批准/驳回/执行入动作账本。"
     )
     items = _approval_checkpoints(services)
     counts = Counter(cp.run.status for cp in items)
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("待审批", counts.get("PENDING_APPROVAL", 0))
     c2.metric("已批准待执行", counts.get("APPROVED", 0))
-    c3.metric("已执行（本地打桩）", counts.get("EXECUTED_LOCAL", 0))
+    c3.metric(
+        "已执行",
+        counts.get("EXECUTED_LOCAL", 0) + counts.get("EXECUTED", 0),
+    )
     c4.metric("驳回 / 失败", counts.get("REJECTED", 0) + counts.get("FAILED", 0))
 
     if not items:
@@ -355,21 +370,35 @@ def render_approval_page(services: dict[str, Any]) -> None:
                     st.error(f"{type(exc).__name__}: {exc}")
     elif run.status == "APPROVED":
         st.markdown("##### 审批已通过，等待执行")
-        st.caption("resume 由 planner 触发：权威校验（供应商须在 ERP 主数据、数量 > 0，fail-closed）→ 写 PO 本地打桩 → 审批单 EXECUTED → 到货跟踪。")
-        if st.button("执行 resume（权威校验 + 写 PO 打桩 + 审批单 EXECUTED + 到货跟踪）", key="approval-center-resume"):
+        st.caption(
+            "resume 由 planner 触发：权威校验（供应商须在 ERP 主数据、数量 > 0，fail-closed）→ 写 PO"
+            + ("（真实写入 ERP）" if _ws["mode"] == "erp" else "（本地打桩）")
+            + " → 审批单 EXECUTED → 到货跟踪。"
+        )
+        if st.button("执行 resume（权威校验 + 写 PO + 审批单 EXECUTED + 到货跟踪）", key="approval-center-resume"):
             try:
-                result = agent.resume(run.run_id, role="planner")
+                result = agent.resume(
+                    run.run_id, role="planner",
+                    purchase_writer=resolve_purchase_writer(
+                        services["settings"], services["client"],
+                        session_flag=st.session_state.get(WRITE_SIDE_SESSION_KEY),
+                    ),
+                )
                 po_no = result.purchase_order.po_no if result.purchase_order else None
                 st.session_state["approval_center_last"] = (
-                    f"已执行 {run.run_id}：状态 {result.status}，PO {po_no or '—'}（本地打桩 erp_written=False），"
+                    f"已执行 {run.run_id}：状态 {result.status}，PO {po_no or '—'}"
+                    f"（{'已写入 ERP' if result.status == 'EXECUTED' else '本地打桩 erp_written=False'}），"
                     f"审批单 {result.approval.state.value if result.approval else '—'}"
                 )
                 st.session_state["repl_run"] = result
                 st.rerun()
             except Exception as exc:  # noqa: BLE001
                 st.error(f"{type(exc).__name__}: {exc}")
-    elif run.status == "EXECUTED_LOCAL":
-        st.markdown("##### 已执行（本地打桩），可刷新到货状态")
+    elif run.status in ("EXECUTED_LOCAL", "EXECUTED"):
+        st.markdown(
+            "##### 已执行（已写入 ERP），可刷新到货状态"
+            if run.status == "EXECUTED" else "##### 已执行（本地打桩），可刷新到货状态"
+        )
         st.caption(
             f"PO {order.po_no if order else '—'}；写回模式 {order.write_mode if order else '—'}；"
             f"erp_written={bool((order.write_receipt or {}).get('erp_written')) if order else False}"

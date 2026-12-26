@@ -4,10 +4,14 @@ from src.adapters.erp_contracts import BY_KEY, BY_PATH, CONTRACTS, get_contract,
 from src.domain.errors import ERPValidationError
 
 
-def test_28_contracts_registered_in_order():
-    assert len(CONTRACTS) == 28
-    assert [c.index for c in CONTRACTS] == list(range(1, 29))
-    assert len(BY_KEY) == 28 and len(BY_PATH) == 28
+def test_30_contracts_registered_in_order():
+    # 27 只读 GET + access_token 认证 + 2 个采购写接口（创建 / 作废）
+    assert len(CONTRACTS) == 30
+    assert [c.index for c in CONTRACTS] == list(range(1, 31))
+    assert len(BY_KEY) == 30 and len(BY_PATH) == 29  # 采购单路径 GET/POST 共用同一路径
+    assert get_contract("purchase_orders").path == get_contract("purchase_orders_create").path
+    writes = [c for c in CONTRACTS if c.method == "POST"]
+    assert {c.key for c in writes} == {"access_token", "purchase_orders_create", "purchase_orders_void"}
 
 
 def test_get_contract_unknown_key_raises():

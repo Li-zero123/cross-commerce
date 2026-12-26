@@ -164,6 +164,13 @@ def pull_replenishment_snapshot(
         if any(str(it.get("sku") or "") == sku_clean for it in (row.get("item_list") or []) if isinstance(it, Mapping))
     ]
 
+    # 历史采购单：ERP 采购单按 item_list.sku 匹配目标 SKU 后保留（供到货/成本回溯）
+    purchase_orders_scanned = _iter_rows(erp, "purchase_orders", {})
+    purchase_orders = [
+        row for row in purchase_orders_scanned
+        if any(str(it.get("sku") or "") == sku_clean for it in (row.get("item_list") or []) if isinstance(it, Mapping))
+    ]
+
     data: dict[str, list[dict[str, Any]]] = {
         "products": _iter_rows(erp, "products", {"sku": sku_clean}),
         "replenishment": _iter_rows(erp, "replenishment", {"sku": sku_clean}),
@@ -173,6 +180,7 @@ def pull_replenishment_snapshot(
         "suppliers": _iter_rows(erp, "suppliers"),
         "sales_policies": _iter_rows(erp, "sales_policies", {"kind": "promotion"}),
         "inventory_aging": _iter_rows(erp, "inventory_aging", {"sku": sku_clean}),
+        "purchase_orders": purchase_orders,
         "shipments": _iter_rows(erp, "shipments") if include_shipments else [],
     }
 
@@ -189,6 +197,8 @@ def pull_replenishment_snapshot(
         "sales_orders_scanned": len(scanned),
         "sales_orders_kept": len(kept_orders),
         "sales_orders_filter": "仅保留 item_list 含目标 SKU 的订单（其余订单不参与该 SKU 计算）",
+        "purchase_orders_scanned": len(purchase_orders_scanned),
+        "purchase_orders_kept": len(purchase_orders),
         "include_shipments": bool(include_shipments),
         "notes": [
             "原始资料仅来自 ERP 只读接口；缺失字段保持缺失，不补 0 / 不编造",

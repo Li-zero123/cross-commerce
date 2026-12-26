@@ -9,7 +9,9 @@
 - 全局审计：3 Agent 运行记录 + 智能供应链动作账本过滤聚合与统一 JSON 导出；
 - 规则金样自检：离线运行 20 项 ACC 金样；
 - 系统页可执行真实只读自检：health / 认证 / me / 27 个只读 GET 接口探测；
-- 写回：审批通过后写 PO（FR-027/028/029）——本期只接入只读 GET 契约（OpenAPI v5.1.0 写接口未启用），按 ACC-015 使用本地打桩（erp_written=False 明示）；本地状态（账本/草稿/检查点/策略版本/财务运行记录/运行索引）落盘 data/state（APP_STATE_DIR 可覆盖）。
+- 写回：审批通过后写 PO（FR-027/028/029）——按 OpenAPI v5.1.0 接入 `POST /api/v1/purchase-orders` 与作废流程，
+  写侧默认关闭时使用本地打桩（erp_written=False 明示）；开启写侧时真实写入 ERP 并返回 ERP 单据号；
+  本地状态（账本/草稿/检查点/策略版本/财务运行记录/运行索引）落盘 data/state（APP_STATE_DIR 可覆盖）。
 """
 from __future__ import annotations
 
@@ -29,11 +31,19 @@ from src.adapters.erp_adapter import ERPAdapter  # noqa: E402
 from src.adapters.erp_client import ERPClient  # noqa: E402
 from src.adapters.erp_contracts import CONTRACTS  # noqa: E402
 from src.adapters.llm_client import build_llm  # noqa: E402
+from src.adapters.purchase_order_writer import ErpPurchaseOrderWriter  # noqa: E402
 from src.agents.product_research import build_default_agent  # noqa: E402
 from src.agents.product_research_router import ProductResearchRouter  # noqa: E402
 from src.agents.finance import FinanceAgent  # noqa: E402
 from src.interface.finance_page import FINANCE_GOAL, FINANCE_NOTE, render_finance_page  # noqa: E402
 from src.interface.product_research_page import render_product_research_page  # noqa: E402
+from src.interface.theme import inject_theme  # noqa: E402
+from src.interface.write_side import (  # noqa: E402
+    WRITE_SIDE_SESSION_KEY,
+    write_mode_label,
+    write_side_note,
+    write_side_state,
+)
 from src.interface.supply_chain_page import render_replenishment_page  # noqa: E402
 from src.interface.workbench_pages import (  # noqa: E402
     APPROVAL_PAGE,
@@ -68,8 +78,9 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
             "已按规格 §7.2 四场景重建（FR-019~041）：①补货数量决策（确定性公式、停止条件、在途抵扣、活动峰值剔除、"
             "审批路由与策略判定分离、Pipeline 步骤、自然语言解释、动作账本）；②采购计划（合规硬过滤、四维加权评分、"
             "推荐理由、采购计划与审批路由，只出计划不建 PO）；③采购执行（PO 草稿、控制面风险分级/自治矩阵、审批状态机与"
-            "角色鉴权、审批通过后权威校验 + 本地打桩写回 erp_written=False + 到货跟踪）；④端到端闭环（一键跑通、检查点、"
-            "resume 续跑、到货确认）。辅助页签保留销量预测、库存优化与审计看板/策略版本。账本/草稿/检查点/策略版本持久化到 data/state。"
+            "角色鉴权、审批通过后权威校验 + 写回（写侧关闭时本地打桩 erp_written=False，开启时真实写入 ERP）+ 到货跟踪）；"
+            "④端到端闭环（一键跑通、检查点、resume 续跑、到货确认）。辅助页签保留销量预测、库存优化与审计看板/策略版本。"
+            "账本/草稿/检查点/策略版本持久化到 data/state。"
         ),
         "contracts": [
             "replenishment", "products", "supplier_quotes", "suppliers", "inventory",
@@ -144,6 +155,11 @@ def get_services() -> dict[str, Any]:
     drafts = MemoryDraftRepository(store=state_store)
     checkpoints = CheckpointStore(store=state_store)
     policy_registry = PolicyRegistry(store=state_store, ledger=ledger)
+    # 写侧：默认关闭（本地打桩）。ERP_WRITE_SIDE_ENABLED=true 为部署级开关（装配期生效）；
+    # 页面级受控开关在 resume 时按会话传入写入器，不改动共享的 Agent 实例。
+    purchase_writer = None
+    if settings.write_side_enabled and settings.erp_credentials_ready():
+        purchase_writer = ErpPurchaseOrderWriter(client, purchase_user="planner")
     agent = ReplenishmentAgent(
         ledger=ledger,
         approvals=ApprovalMachine(),
@@ -151,6 +167,7 @@ def get_services() -> dict[str, Any]:
         policy_registry=policy_registry,
         checkpoints=checkpoints,
         write_side_enabled=settings.write_side_enabled,
+        purchase_writer=purchase_writer,
         run_store=state_store,
     )
     research_agent = build_default_agent(
@@ -199,14 +216,21 @@ def render_system_page(services: dict[str, Any]) -> None:
     settings = services["settings"]
     client: ERPClient = services["client"]
     adapter: ERPAdapter = services["adapter"]
+    state = write_side_state(settings, session_flag=st.session_state.get(WRITE_SIDE_SESSION_KEY))
 
     st.header("系统状态与接口探测")
-    st.caption("只读访问 ERP；写侧已确认不启用，代码中不存在采购写接口。凭据仅来自环境变量，界面不回显。")
+    st.caption(write_side_note(settings, session_flag=st.session_state.get(WRITE_SIDE_SESSION_KEY)))
+    st.caption("凭据仅来自环境变量，界面不回显。")
 
     col1, col2, col3 = st.columns(3)
     col1.metric("已登记契约", len(CONTRACTS))
     col2.metric("只读 GET 接口", len([c for c in CONTRACTS if c.method == "GET"]))
-    col3.metric("写侧状态", "未启用")
+    if state["mode"] == "erp":
+        col3.metric("写侧状态", "已开启（真实写入）")
+    elif state["enabled"]:
+        col3.metric("写侧状态", "已开启（凭据未就绪）")
+    else:
+        col3.metric("写侧状态", "未启用")
 
     if not settings.erp_credentials_ready():
         st.warning("未检测到 ERP_APP_ID / ERP_APP_SECRET。请复制 .env.example 为 .env 并填写（.env 不提交 Git）。")
@@ -304,8 +328,15 @@ def render_system_page(services: dict[str, Any]) -> None:
     with st.expander("运行时配置（已脱敏）", expanded=False):
         rows = [{"配置项": k, "值": str(v)} for k, v in settings.public_summary().items()]
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-        if settings.write_side_enabled:
-            st.caption("ERP_WRITE_SIDE_ENABLED=true：ERP 未提供采购写接口，写回仍使用本地打桩（回执 erp_written=False），不产生真实 ERP 写入。")
+        if settings.write_side_enabled and settings.erp_credentials_ready():
+            st.caption(
+                "ERP_WRITE_SIDE_ENABLED=true：审批通过后会把采购单真实写入 ERP"
+                "（POST /api/v1/purchase-orders，幂等键复用既有单据），回执 erp_written=True、运行状态 EXECUTED。"
+            )
+        elif settings.write_side_enabled:
+            st.caption("ERP_WRITE_SIDE_ENABLED=true 但 ERP 凭据未就绪：写回仍使用本地打桩（erp_written=False）。")
+        else:
+            st.caption("写侧未启用（ERP_WRITE_SIDE_ENABLED=false）：采购单写回为本地打桩，回执 erp_written=False，不产生真实 ERP 写入。")
 
     with st.expander("28 接口契约台账（只读）", expanded=False):
         ledger = [
@@ -369,14 +400,42 @@ def render_rules_page() -> None:
     st.caption("控制面与规则引擎为确定性计算；写侧不启用、付款始终拒绝、关键决策人工把关。")
 
 
+def _render_write_side_switch(settings: Any) -> None:
+    """侧栏写侧开关（会话级，默认关闭）。
+
+    开启前明确告知：真实写入 ERP 会产生不可撤销的采购单；凭据未就绪时不允许开启。
+    """
+    state = write_side_state(settings, session_flag=st.session_state.get(WRITE_SIDE_SESSION_KEY))
+    with st.expander("ERP 写侧（采购单真实写入）", expanded=False):
+        if state["env_enabled"]:
+            st.info("部署级开关已开启（ERP_WRITE_SIDE_ENABLED=true）：审批通过后真实写入 ERP 采购单。")
+        else:
+            st.caption("默认关闭：采购单写回为本地打桩（erp_written=False），不产生真实 ERP 写入。")
+            enabled = st.checkbox(
+                "本会话开启真实 ERP 写回",
+                value=bool(st.session_state.get(WRITE_SIDE_SESSION_KEY)),
+                key=WRITE_SIDE_SESSION_KEY,
+                disabled=not settings.erp_credentials_ready(),
+                help=(
+                    "开启后，审批通过并执行 resume 时会把采购单真实写入 ERP"
+                    "（POST /api/v1/purchase-orders，幂等键命中则复用既有单据）；"
+                    "产生的采购单需在 ERP 侧作废清理。仅本会话有效。"
+                ),
+            )
+            if enabled and not settings.erp_credentials_ready():
+                st.warning("ERP 凭据未就绪（ERP_APP_ID / ERP_APP_SECRET），无法开启真实写回。")
+        st.caption(write_side_note(settings, session_flag=st.session_state.get(WRITE_SIDE_SESSION_KEY)))
+
+
 def main() -> None:
     st.set_page_config(page_title="跨境电商 Agent 平台", layout="wide")
+    inject_theme()  # 全局界面美化（仅样式，不改功能与控件 key）
     services = get_services()
     settings = services["settings"]
 
     with st.sidebar:
         st.title("跨境电商 Agent 平台")
-        st.caption("3 Agent 首期 · 智能供应链 / 选品分析 / 财务对账（写侧不启用）")
+        st.caption("3 Agent 首期 · 智能供应链 / 选品分析 / 财务对账")
         pages = [HOME_PAGE, *AGENT_SPECS.keys(), APPROVAL_PAGE, AUDIT_PAGE, RULES_PAGE, SYSTEM_PAGE]
         # 页面内跳转：在创建 radio 之前消费待跳转目标，避免修改已实例化控件的 session_state
         pending_page = st.session_state.pop(PENDING_NAV_KEY, None)
@@ -384,7 +443,8 @@ def main() -> None:
             st.session_state[NAV_KEY] = pending_page
         selected = st.radio("导航", options=pages, key=NAV_KEY, label_visibility="collapsed")
         st.divider()
-        st.caption("关键决策人工把关 · ERP 只读 · 写侧不启用（PO 本地打桩）")
+        st.caption("关键决策人工把关 · ERP 只读契约已接入")
+        _render_write_side_switch(settings)
 
     if selected == HOME_PAGE:
         render_home_page(services)
@@ -400,13 +460,15 @@ def main() -> None:
         render_replenishment_page(services, spec=AGENT_SPECS["智能供应链 Agent"])
         st.caption(
             f"当前环境：站点默认 {settings.default_site} · 目标利润率 {settings.default_target_margin_pct}% · "
-            "写侧不启用（PO 本地打桩）"
+            + write_mode_label(
+                write_side_state(settings, session_flag=st.session_state.get(WRITE_SIDE_SESSION_KEY))["mode"]
+            )
         )
     elif selected == "选品分析 Agent":
         render_product_research_page(services, spec=AGENT_SPECS["选品分析 Agent"])
         st.caption(
             f"当前环境：站点默认 {settings.default_site} · 目标利润率 {settings.default_target_margin_pct}% · "
-            "写侧不启用"
+            "选品为只读分析（不写 ERP）"
         )
     elif selected == "财务对账 Agent":
         render_finance_page(services)

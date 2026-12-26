@@ -84,7 +84,7 @@ class AmazonReviewsPort(Protocol):
 
 
 class ErpSelectionDataPort(Protocol):
-    """ERP 选品只读数据端口（customer-voice 评论 + supplier-quotes 报价）。"""
+    """ERP 选品只读数据端口（customer-voice 评论 + supplier-quotes 报价 + 自家销量趋势）。"""
 
     last_error: str | None
 
@@ -95,6 +95,10 @@ class ErpSelectionDataPort(Protocol):
     def fetch_supplier_quotes(
         self, keyword: str, max_quotes: int = 20
     ) -> list[dict[str, Any]] | None: ...
+
+    def fetch_own_store_trend(
+        self, keyword: str, *, date_from: str, date_to: str
+    ) -> dict[str, Any] | None: ...
 
 
 @dataclass(frozen=True)
@@ -194,6 +198,57 @@ def _mark_cached(stage: StageResult) -> StageResult:
     )
 
 
+#: 趋势时间窗 → 天数（与 Google Trends 的 3m/6m/12m/5y 对齐）
+_TIMEFRAME_DAYS = {"3m": 91, "6m": 182, "12m": 365, "5y": 1826}
+
+
+def _today_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def _window_start(timeframe: str) -> str:
+    """按时间窗计算起始日期（UTC）。"""
+    from datetime import datetime, timedelta, timezone
+
+    days = _TIMEFRAME_DAYS.get(timeframe, _TIMEFRAME_DAYS["12m"])
+    return (datetime.now(timezone.utc).date() - timedelta(days=days)).isoformat()
+
+
+def _attach_own_store_trend(
+    trend: StageResult, payload: Mapping[str, Any], note: str
+) -> StageResult:
+    """把 ERP 自家经营口径趋势挂到趋势阶段的补充证据上。
+
+    不改动 `direction` / `growth` 等市场需求口径字段，也不改评分与终止判定：
+    自家销量趋势只作为可追溯的补充证据，报告中单独标注口径。
+    """
+    data = {
+        **trend.data,
+        "own_store_trend": {
+            "source": payload.get("source"),
+            "caliber": "own_store",
+            "direction": payload.get("direction"),
+            "growth": payload.get("growth"),
+            "months": payload.get("months"),
+            "series": payload.get("series"),
+            "peak_months": payload.get("peak_months"),
+            "formula": payload.get("formula"),
+            "evidence": payload.get("evidence"),
+            "matched_skus": payload.get("matched_skus"),
+            "skus_queried": payload.get("skus_queried"),
+            "window": payload.get("window"),
+            "truncated": payload.get("truncated"),
+            "note": note,
+        },
+    }
+    return StageResult(
+        trend.stage, trend.status, trend.confidence, trend.source,
+        trend.missing_reason, data, trend.evidence, cached=trend.cached,
+    )
+
+
 def _stage_state(stage: StageResult) -> str:
     """进度事件状态：ok / degraded / aborted / skipped（与 UI 展示映射一致）。"""
     return stage.status if stage.status in {"ok", "degraded", "aborted", "skipped"} else "ok"
@@ -259,6 +314,7 @@ class ProductResearchAgent:
         self.erp_data = erp_data
         self._erp_review_error: str | None = None
         self._erp_quote_error: str | None = None
+        self._erp_own_sales_error: str | None = None
         self.cache = cache if cache is not None else TTLCache(ttl_seconds=cache_ttl_seconds)
         self.run_store = run_store
 
@@ -303,6 +359,44 @@ class ProductResearchAgent:
             rows, total = cached_products
             return list(rows), total, hit
         return None, None, hit
+
+    def _fetch_erp_own_store_trend(
+        self, request: ResearchRequest
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """ERP 自家经营口径销量趋势（自家在售同类 SKU 的月度销量）。
+
+        口径说明：这是「自家经营口径」，反映本店铺在售同类 SKU 的实际销量走势，
+        **不代表**全市场需求趋势，因此不参与五维加权评分，也不触发「趋势下行提前终止」；
+        仅作为趋势阶段的可追溯补充证据展示。
+        """
+        if self.erp_data is None:
+            return None, None
+        key = ("erp_own_store_trend", request.keyword, request.timeframe)
+
+        def _fetch() -> dict[str, Any] | None:
+            try:
+                payload = self.erp_data.fetch_own_store_trend(
+                    request.keyword, date_from=_window_start(request.timeframe),
+                    date_to=_today_iso(),
+                )
+                return payload or None
+            except Exception as exc:  # noqa: BLE001 - ERP 不可用时显式降级
+                self._erp_own_sales_error = f"{type(exc).__name__}: {str(exc)[:120]}"
+                return None
+
+        payload, hit = self._cached(key, _fetch, refresh=request.refresh_cache)
+        if payload:
+            matched = payload.get("skus_queried") or payload.get("matched_skus") or []
+            source = payload.get("source") or "ERP 自家销量"
+            note = (
+                f"{source}（匹配 SKU {len(matched)} 个）"
+                + (f"：{'、'.join(str(s) for s in matched[:3])}" if matched else "")
+                + (f"，{payload.get('months')} 个月度点" if payload.get("months") else "")
+                + "；口径为自家经营数据，不等同全市场需求趋势"
+            )
+            return payload, note
+        diag = getattr(self.erp_data, "last_error", None) or self._erp_own_sales_error
+        return None, f"ERP 自家销量趋势：{diag or '未匹配到有销量的 ERP 商品'}"
 
     def _fetch_one_detail(self, asin: str, marketplace: str) -> dict[str, Any] | None:
         if self.product is None:
@@ -543,6 +637,10 @@ class ProductResearchAgent:
         if trend_hit:
             trend = _mark_cached(trend)
             cache_hits.append(STAGE_LABELS["trend"])
+        # 自家经营口径补充证据（ERP sales-orders 聚合）：不参与五维评分、不触发提前终止
+        own_store_payload, own_store_note = self._fetch_erp_own_store_trend(request)
+        if own_store_payload:
+            trend = _attach_own_store_trend(trend, own_store_payload, own_store_note or "")
         stages.append(trend)
         emit("trend", _stage_state(trend), trend.missing_reason or "")
         if should_abort_on_trend(trend):

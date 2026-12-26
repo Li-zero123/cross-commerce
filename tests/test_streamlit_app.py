@@ -107,7 +107,7 @@ def test_system_page_renders_without_exception():
     assert at.radio(key="nav-page").value == "系统状态与接口探测"
     assert any("未检测到 ERP_APP_ID" in w.value for w in at.warning)
     assert len(at.radio(key="nav-page").options) == 8
-    assert ("已登记契约", "28") in {(m.label, m.value) for m in at.metric}
+    assert ("已登记契约", "30") in {(m.label, m.value) for m in at.metric}
     assert any("28 接口契约台账" in e.label for e in at.expander)
 
 
@@ -604,7 +604,7 @@ def test_workbench_home_and_approval_center_flow():
     resume_buttons[0].click().run()
     assert not at.exception
     after_metrics = [(m.label, m.value) for m in at.metric]
-    assert ("已执行（本地打桩）", "1") in after_metrics
+    assert ("已执行", "1") in after_metrics
     assert any("PO-2026-0001" in s.value for s in at.success)
     assert any(d.key == "approval-center-open-run" for d in at.button)
 
@@ -852,3 +852,16 @@ def test_system_page_shows_observability_metrics_and_state_retention():
     assert not at.exception
     assert _df_has(at, "supply_chain")
     assert _df_has(at, "agent")
+
+
+def test_global_theme_css_injected_on_all_pages():
+    """全局主题美化：每个页面注入统一样式，且不破坏原有页面渲染。"""
+    at = _app()
+    styles = [m.value for m in at.markdown if "--xr-primary" in m.value]
+    assert len(styles) == 1
+    assert "[data-testid=\"stSidebar\"]" in styles[0] and "[data-testid=\"stMetric\"]" in styles[0]
+
+    for page in ("选品分析 Agent", "智能供应链 Agent", "财务对账 Agent"):
+        at.radio(key="nav-page").set_value(page).run()
+        assert not at.exception, page
+        assert any("--xr-primary" in m.value for m in at.markdown), page

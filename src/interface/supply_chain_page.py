@@ -8,7 +8,8 @@
 辅助页签：销量预测 · 库存优化、审计看板 · 策略版本（FR-039~040）。
 
 口径基准：docs/00_跨境电商 Agent 平台需求规格说明书.md V1.2；
-数据源：真实 ERP 只读 GET / 本地 ERP 快照（离线，由 scripts/pull_erp_snapshot.py 从 ERP 拉取）；PO 本地打桩（erp_written=False，写侧不启用）。
+数据源：真实 ERP 只读 GET / 本地 ERP 快照（离线，由 scripts/pull_erp_snapshot.py 从 ERP 拉取）；
+PO 写回：写侧默认关闭时为本地打桩（erp_written=False），开启时真实写入 ERP 采购单。
 """
 from __future__ import annotations
 
@@ -43,6 +44,12 @@ from src.agents.replenishment_inputs import (  # noqa: E402
 )
 from src.control.policy import PolicyVersion  # noqa: E402
 from src.domain.errors import ERPAuthError, ERPTransportError  # noqa: E402
+from src.interface.write_side import (  # noqa: E402
+    WRITE_SIDE_SESSION_KEY,
+    resolve_purchase_writer,
+    write_receipt_caption,
+    write_side_state,
+)
 from src.logging_utils import scrub  # noqa: E402
 from src.rules.forecast import explain_forecast, forecast_sales  # noqa: E402
 from src.rules.suppliers import select_supplier  # noqa: E402
@@ -112,6 +119,12 @@ def _to_beijing_time(value: Any) -> str:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)  # 本地状态时间均按 UTC 落盘
     return dt.astimezone(_BEIJING_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _write_back_label(order: Any) -> str:
+    """写回方式标签：真实写入 ERP 显示 ERP 单据号，本地打桩显式标注。"""
+    receipt = (getattr(order, "write_receipt", None) or {}) if order is not None else {}
+    return write_receipt_caption(receipt)
 
 
 def _render_stop_banner(run: Any) -> None:
@@ -262,7 +275,7 @@ def _render_execution_details(services: dict[str, Any]) -> None:
             "采购单状态": order.status if order else "—",
             "审批单": run.approval.request_id if run.approval else "—",
             "审批状态": run.approval.state.value if run.approval else "—",
-            "写回": "本地打桩 erp_written=False",
+            "写回": _write_back_label(order),
         }]), hide_index=True, width="stretch")
         with st.expander("采购单 / 审批 / 到货明细", expanded=False):
             info = {
@@ -282,7 +295,7 @@ def _render_execution_details(services: dict[str, Any]) -> None:
                 "执行引用": run.approval.execution_ref if run.approval else None,
                 "写回权威校验": (run.evidence or {}).get("write_authority_check"),
                 "到货跟踪": run.tracking,
-                "写回状态": "本地打桩写入（ERP 无采购写接口，erp_written=False）",
+                "写回状态": _write_back_label(order),
             }
             st.json(info, expanded=False)
 
@@ -315,9 +328,15 @@ def _render_execution_details(services: dict[str, Any]) -> None:
                 except Exception as exc:  # noqa: BLE001
                     st.error(f"{type(exc).__name__}: {exc}")
         if run.status == "APPROVED":
-            if st.button("resume（写 PO 打桩 + 到货跟踪）", key="repl-resume"):
+            if st.button("resume（写 PO + 到货跟踪）", key="repl-resume"):
                 try:
-                    st.session_state["repl_run"] = agent.resume(run.run_id, role="planner")
+                    st.session_state["repl_run"] = agent.resume(
+                        run.run_id, role="planner",
+                        purchase_writer=resolve_purchase_writer(
+                            services["settings"], services["client"],
+                            session_flag=st.session_state.get(WRITE_SIDE_SESSION_KEY),
+                        ),
+                    )
                     st.rerun()
                 except Exception as exc:  # noqa: BLE001
                     st.error(f"{type(exc).__name__}: {exc}")
@@ -1188,7 +1207,7 @@ def _render_procurement_plan_tab(services: dict[str, Any]) -> None:
 
 def _render_purchase_execution_tab(services: dict[str, Any]) -> None:
     """场景 3：采购执行（下单与审批）（§7.2.3 / FR-027~033、FR-038）。"""
-    st.caption("场景 3 · 采购执行（FR-027~033、FR-038）：PO 草稿 → 控制面判定 → 审批 → 写回打桩 + 到货跟踪。")
+    st.caption("场景 3 · 采购执行（FR-027~033、FR-038）：PO 草稿 → 控制面判定 → 审批 → 写回 + 到货跟踪。")
     run = st.session_state.get("repl_run")
     if run is None:
         checkpoints = services["agent"].checkpoints.list()
@@ -1267,6 +1286,12 @@ def _render_closure_tab(services: dict[str, Any]) -> None:
     if run is not None:
         st.divider()
         st.markdown("#### 环节状态（FR-034 短路规则）")
+        order_obj = getattr(run, "purchase_order", None)
+        write_label = (
+            "4. ERP 写回（真实写入）"
+            if (getattr(order_obj, "write_mode", None) == "erp")
+            else "4. ERP 写回（本地打桩）"
+        )
         step_names = {
             "load_inputs": "1. 补货输入加载",
             "compute_replenishment": "1. 补货数量决策",
@@ -1274,7 +1299,7 @@ def _render_closure_tab(services: dict[str, Any]) -> None:
             "decide_policy": "3. 控制面策略判定",
             "create_draft": "3. 采购草稿 / PO",
             "create_approval": "3. 审批状态机",
-            "write_erp": "4. ERP 写回（本地打桩）",
+            "write_erp": write_label,
             "track_arrival": "5. 到货跟踪",
         }
         st.dataframe(
@@ -1324,7 +1349,13 @@ def _render_closure_tab(services: dict[str, Any]) -> None:
     with b2:
         if st.button("续跑", key="e2e-resume"):
             try:
-                st.session_state["repl_run"] = agent.resume(selected_run_id, role=resume_role)
+                st.session_state["repl_run"] = agent.resume(
+                    selected_run_id, role=resume_role,
+                    purchase_writer=resolve_purchase_writer(
+                        services["settings"], services["client"],
+                        session_flag=st.session_state.get(WRITE_SIDE_SESSION_KEY),
+                    ),
+                )
                 st.rerun()
             except Exception as exc:  # noqa: BLE001
                 st.error(f"{type(exc).__name__}: {exc}（审批未完成时保持 PENDING_APPROVAL）")
@@ -1341,7 +1372,12 @@ def _render_closure_tab(services: dict[str, Any]) -> None:
 
 def render_replenishment_page(services: dict[str, Any], spec: dict[str, Any]) -> None:
     st.header("智能供应链 Agent")
-    st.caption("补货决策 → 采购计划 → 采购执行 → 端到端闭环（写回本地打桩，erp_written=False）")
+    _ws = write_side_state(services["settings"], session_flag=st.session_state.get(WRITE_SIDE_SESSION_KEY))
+    st.caption(
+        "补货决策 → 采购计划 → 采购执行 → 端到端闭环"
+        + ("（写侧已开启：审批通过后真实写入 ERP 采购单）" if _ws["mode"] == "erp"
+           else "（写回本地打桩，erp_written=False）")
+    )
     # 停止/失败横幅只在页面顶部展示一次：占位符固定在页签之上，页签内动作更新状态后再回填
     banner_slot = st.empty()
     tab_decision, tab_plan, tab_exec, tab_closure, tab_aux = st.tabs([

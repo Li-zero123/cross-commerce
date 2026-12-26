@@ -1157,3 +1157,40 @@ def test_agent_supplier_stage_ok_with_only_erp_quotes_when_1688_empty():
     assert stage is not None and stage.status == "ok" and stage.degraded is False
     assert stage.data["supplier_count"] == 0 and stage.data["erp_quote_count"] == 1
     assert "1688 频道页未返回" in stage.data["note"]
+
+
+def test_score_coverage_limited_caps_grade_and_notes():
+    """覆盖权重不足 50% 时等级封顶 C（避免仅 1/5 维度利润高分仍显示 A 级强烈推荐）。"""
+    res = score_product({"profit": 90})
+    d = res.data
+    assert d["total_score"] == "90.00"
+    assert d["raw_grade"] == "A" and d["grade"] == "C" and d["action"] == "caution"
+    assert d["coverage_limited"] is True and d["coverage_weight_pct"] == "20.00"
+    assert "封顶" in d["rating_note"] and "复评" in d["rating_note"]
+    assert "封顶" in res.evidence.evidence
+    assert d["grade_label"] == "谨慎"
+
+    # 利润(20%) + 需求(30%) = 50% 已达阈值 → 不封顶
+    two = score_product({"profit": 90, "demand": 90}).data
+    assert two["coverage_weight_pct"] == "50.00" and two["coverage_limited"] is False
+    assert two["grade"] == "A" and two["action"] == "go"
+
+    # 原本就是 C/D 的不改等级，只附限制说明
+    low = score_product({"profit": 40}).data
+    assert low["grade"] == "D" and low["action"] == "abandon"
+    assert low["coverage_limited"] is True and "封顶" not in low["rating_note"]
+
+
+def test_report_and_evaluate_dimensions_include_coverage_limit_note():
+    from src.rules.product_research import build_score_stage
+
+    probe = degraded_stage("profit", "缺数据")
+    evaluated = build_score_stage(
+        {"profit": 90}, market=probe, trend=probe, competitor=probe, profit=probe, supplier=probe,
+    )
+    d = evaluated.data
+    assert d["grade"] == "C" and d["coverage_limited"] is True
+    assert "封顶" in d["decision_summary"]
+
+    report = build_research_report(keyword="小米手机", marketplace="UK", stages=[evaluated])
+    assert "评分限制" in report and "封顶" in report and "C 级 · 谨慎" in report

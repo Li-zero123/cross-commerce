@@ -30,6 +30,7 @@ _SUPPLY_STATUS_LABELS: dict[str, str] = {
     "APPROVED": "已批准待执行",
     "REJECTED": "已驳回",
     "EXECUTED_LOCAL": "已执行（本地打桩）",
+    "EXECUTED": "已执行（已写入 ERP）",
     "FAILED": "已失败",
 }
 _RESEARCH_STATUS_LABELS: dict[str, str] = {

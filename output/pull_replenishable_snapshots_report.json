@@ -1,0 +1,185 @@
+{
+  "as_of": "2026-03-31",
+  "results": [
+    {
+      "sku": "JKT-OL-M",
+      "ok": true,
+      "path": "D:\\work\\Crossr-E-commerce\\data\\erp_snapshots\\JKT-OL-M_2026-03-31.json",
+      "datasets": {
+        "products": 1,
+        "replenishment": 4,
+        "inventory": 6,
+        "sales_orders": 98,
+        "supplier_quotes": 2,
+        "suppliers": 26,
+        "sales_policies": 2,
+        "inventory_aging": 6,
+        "purchase_orders": 116,
+        "shipments": 0
+      },
+      "sales_orders_kept": 98
+    },
+    {
+      "sku": "JKT-NV-S",
+      "ok": true,
+      "path": "D:\\work\\Crossr-E-commerce\\data\\erp_snapshots\\JKT-NV-S_2026-03-31.json",
+      "datasets": {
+        "products": 1,
+        "replenishment": 4,
+        "inventory": 6,
+        "sales_orders": 94,
+        "supplier_quotes": 6,
+        "suppliers": 26,
+        "sales_policies": 2,
+        "inventory_aging": 6,
+        "purchase_orders": 111,
+        "shipments": 0
+      },
+      "sales_orders_kept": 94
+    },
+    {
+      "sku": "TEE-IV-S",
+      "ok": true,
+      "path": "D:\\work\\Crossr-E-commerce\\data\\erp_snapshots\\TEE-IV-S_2026-03-31.json",
+      "datasets": {
+        "products": 1,
+        "replenishment": 4,
+        "inventory": 6,
+        "sales_orders": 95,
+        "supplier_quotes": 7,
+        "suppliers": 26,
+        "sales_policies": 2,
+        "inventory_aging": 6,
+        "purchase_orders": 117,
+        "shipments": 0
+      },
+      "sales_orders_kept": 95
+    },
+    {
+      "sku": "JKT-RD-XL",
+      "ok": true,
+      "path": "D:\\work\\Crossr-E-commerce\\data\\erp_snapshots\\JKT-RD-XL_2026-03-31.json",
+      "datasets": {
+        "products": 1,
+        "replenishment": 3,
+        "inventory": 6,
+        "sales_orders": 93,
+        "supplier_quotes": 3,
+        "suppliers": 26,
+        "sales_policies": 2,
+        "inventory_aging": 6,
+        "purchase_orders": 112,
+        "shipments": 0
+      },
+      "sales_orders_kept": 93
+    },
+    {
+      "sku": "DRS-BK-S",
+      "ok": true,
+      "path": "D:\\work\\Crossr-E-commerce\\data\\erp_snapshots\\DRS-BK-S_2026-03-31.json",
+      "datasets": {
+        "products": 1,
+        "replenishment": 5,
+        "inventory": 6,
+        "sales_orders": 91,
+        "supplier_quotes": 7,
+        "suppliers": 26,
+        "sales_policies": 2,
+        "inventory_aging": 6,
+        "purchase_orders": 122,
+        "shipments": 0
+      },
+      "sales_orders_kept": 91
+    },
+    {
+      "sku": "PNT-RD-XL",
+      "ok": true,
+      "path": "D:\\work\\Crossr-E-commerce\\data\\erp_snapshots\\PNT-RD-XL_2026-03-31.json",
+      "datasets": {
+        "products": 1,
+        "replenishment": 4,
+        "inventory": 6,
+        "sales_orders": 88,
+        "supplier_quotes": 3,
+        "suppliers": 26,
+        "sales_policies": 2,
+        "inventory_aging": 6,
+        "purchase_orders": 113,
+        "shipments": 0
+      },
+      "sales_orders_kept": 88
+    },
+    {
+      "sku": "TEE-RD-S",
+      "ok": true,
+      "path": "D:\\work\\Crossr-E-commerce\\data\\erp_snapshots\\TEE-RD-S_2026-03-31.json",
+      "datasets": {
+        "products": 1,
+        "replenishment": 3,
+        "inventory": 6,
+        "sales_orders": 96,
+        "supplier_quotes": 4,
+        "suppliers": 26,
+        "sales_policies": 2,
+        "inventory_aging": 6,
+        "purchase_orders": 110,
+        "shipments": 0
+      },
+      "sales_orders_kept": 96
+    },
+    {
+      "sku": "SKT-BK-XL",
+      "ok": true,
+      "path": "D:\\work\\Crossr-E-commerce\\data\\erp_snapshots\\SKT-BK-XL_2026-03-31.json",
+      "datasets": {
+        "products": 1,
+        "replenishment": 3,
+        "inventory": 6,
+        "sales_orders": 85,
+        "supplier_quotes": 5,
+        "suppliers": 26,
+        "sales_policies": 2,
+        "inventory_aging": 6,
+        "purchase_orders": 111,
+        "shipments": 0
+      },
+      "sales_orders_kept": 85
+    },
+    {
+      "sku": "DRS-RD-XS",
+      "ok": true,
+      "path": "D:\\work\\Crossr-E-commerce\\data\\erp_snapshots\\DRS-RD-XS_2026-03-31.json",
+      "datasets": {
+        "products": 1,
+        "replenishment": 3,
+        "inventory": 6,
+        "sales_orders": 80,
+        "supplier_quotes": 4,
+        "suppliers": 26,
+        "sales_policies": 2,
+        "inventory_aging": 6,
+        "purchase_orders": 112,
+        "shipments": 0
+      },
+      "sales_orders_kept": 80
+    },
+    {
+      "sku": "JKT-RD-S",
+      "ok": true,
+      "path": "D:\\work\\Crossr-E-commerce\\data\\erp_snapshots\\JKT-RD-S_2026-03-31.json",
+      "datasets": {
+        "products": 1,
+        "replenishment": 4,
+        "inventory": 6,
+        "sales_orders": 71,
+        "supplier_quotes": 6,
+        "suppliers": 26,
+        "sales_policies": 2,
+        "inventory_aging": 6,
+        "purchase_orders": 116,
+        "shipments": 0
+      },
+      "sales_orders_kept": 71
+    }
+  ]
+}

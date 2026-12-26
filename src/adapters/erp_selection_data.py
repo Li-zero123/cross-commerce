@@ -15,10 +15,13 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
+from src.adapters.erp_own_sales import ErpOwnSalesSource
+
 DEFAULT_REVIEW_PAGE_SIZE = 100
 DEFAULT_REVIEW_MAX_PAGES = 20
 DEFAULT_QUOTE_PAGE_SIZE = 100
 DEFAULT_MAX_SKUS_FOR_QUOTES = 5
+DEFAULT_MAX_SKUS_FOR_SALES = 5
 
 
 def _text(value: Any) -> str:
@@ -36,15 +39,18 @@ class ErpSelectionData:
         review_max_pages: int = DEFAULT_REVIEW_MAX_PAGES,
         quote_page_size: int = DEFAULT_QUOTE_PAGE_SIZE,
         max_skus_for_quotes: int = DEFAULT_MAX_SKUS_FOR_QUOTES,
+        max_skus_for_sales: int = DEFAULT_MAX_SKUS_FOR_SALES,
     ) -> None:
         self.erp = erp
         self.review_page_size = max(1, min(int(review_page_size), 100))
         self.review_max_pages = max(1, int(review_max_pages))
         self.quote_page_size = max(1, min(int(quote_page_size), 100))
         self.max_skus_for_quotes = max(1, int(max_skus_for_quotes))
+        self.max_skus_for_sales = max(1, int(max_skus_for_sales))
         self.last_error: str | None = None
         self.last_review_meta: dict[str, Any] = {}
         self.last_quote_meta: dict[str, Any] = {}
+        self._own_sales = ErpOwnSalesSource(erp)
 
     # ------------------------------------------------------------ 商品匹配
     def _find_products(self, keyword: str, *, limit: int = 50) -> list[dict[str, Any]]:
@@ -176,6 +182,40 @@ class ErpSelectionData:
             )
             return None
         return {"reviews": collected[:max_reviews], **meta}
+
+    # ------------------------------------------------------------ 自家销量趋势
+    def fetch_own_store_trend(
+        self, keyword: str, *, date_from: str, date_to: str
+    ) -> dict[str, Any] | None:
+        """按关键词匹配 ERP 商品后聚合自家销量趋势（自家经营口径）。
+
+        与 `fetch_reviews` / `fetch_supplier_quotes` 一样先做商品匹配；匹配到的 SKU 按
+        销量上限截取，再由 `ErpOwnSalesSource` 聚合月度销量。无匹配 / 无销量时返回 None，
+        原因写入 `last_error`，由上层显式降级（不冒充全市场需求趋势）。
+        """
+        self.last_error = None
+        kw = _text(keyword)
+        if not kw:
+            self.last_error = "关键词为空"
+            return None
+        products = self._find_products(kw)
+        if not products:
+            return None
+        skus = self._skus_of(products)
+        if not skus:
+            self.last_error = f"ERP 商品主数据匹配到 {len(products)} 条，但无可用 SKU"
+            return None
+        selected = skus[: self.max_skus_for_sales]
+        payload = self._own_sales.fetch_own_store_trend(
+            skus, date_from=date_from, date_to=date_to
+        )
+        if payload is None:
+            self.last_error = self._own_sales.last_error or "ERP 自家销量聚合为空"
+            return None
+        payload["matched_skus"] = skus
+        payload["skus_queried"] = payload.get("skus_with_sales") or selected
+        payload["skus_truncated"] = len(skus) > len(selected)
+        return payload
 
     # ------------------------------------------------------------ 供应商报价
     def fetch_supplier_quotes(

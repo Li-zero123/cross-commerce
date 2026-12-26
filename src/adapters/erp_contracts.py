@@ -1,4 +1,4 @@
-"""28 个 ERP 接口契约表（只读访问）。
+"""29 个 ERP 接口契约表（27 个只读 GET + 1 个认证 POST + 1 个采购写 POST）。
 
 参数集合来源：
 - #1–#17：`docs/ERP接口测试记录.xlsx` 参数说明（17 个已实测 HTTP 200）；
@@ -94,6 +94,9 @@ class ERPContract:
     whitelist_source: str = "excel"
     notes: tuple[str, ...] = field(default_factory=tuple)
     smoke_defaults: tuple[tuple[str, Any], ...] = ()
+    write_fields: tuple[str, ...] = ()          # 写接口允许的顶层字段（白名单）
+    write_item_fields: tuple[str, ...] = ()     # 写接口 item_list 子字段白名单
+    path_params: tuple[str, ...] = ()           # 路径参数占位符，如 ("id",)
 
     @property
     def allowed_params(self) -> frozenset[str]:
@@ -132,6 +135,65 @@ class ERPContract:
         if key == "offset" and num < 0:
             raise ERPValidationError(f"分页参数 offset 不能为负: {num}", status=400, path=self.path)
         return num
+
+    def validate_payload(self, payload: Mapping[str, Any] | None) -> dict[str, Any]:
+        """写接口请求体白名单校验：未知字段直接拒绝（ERP 侧同样会 400，本地先拦）。"""
+        if payload is None:
+            return {}
+        if not isinstance(payload, Mapping):
+            raise ERPValidationError(f"接口 {self.key} 的请求体必须是 JSON 对象", status=400, path=self.path)
+        if not self.write_fields:
+            if not payload:
+                return {}  # 无请求体的写动作（如作废工作流）
+            raise ERPValidationError(f"接口 {self.key} 未登记可写字段白名单", status=400, path=self.path)
+        clean: dict[str, Any] = {}
+        for key, value in payload.items():
+            if value is None:
+                continue
+            if key not in self.write_fields:
+                raise ERPValidationError(
+                    f"接口 {self.key}（{self.path}）不支持写入字段 '{key}'；允许字段：{', '.join(self.write_fields)}",
+                    status=400,
+                    path=self.path,
+                )
+            if key == "item_list":
+                clean[key] = self._validate_item_list(value)
+            else:
+                clean[key] = value
+        return clean
+
+    def _validate_item_list(self, value: Any) -> list[dict[str, Any]]:
+        if not isinstance(value, (list, tuple)):
+            raise ERPValidationError("item_list 必须是数组", status=400, path=self.path)
+        rows: list[dict[str, Any]] = []
+        for raw in value:
+            if not isinstance(raw, Mapping):
+                raise ERPValidationError("item_list 元素必须是对象", status=400, path=self.path)
+            row: dict[str, Any] = {}
+            for key, item in raw.items():
+                if item is None:
+                    continue
+                if self.write_item_fields and key not in self.write_item_fields:
+                    raise ERPValidationError(
+                        f"item_list 不支持字段 '{key}'；允许字段：{', '.join(self.write_item_fields)}",
+                        status=400,
+                        path=self.path,
+                    )
+                row[key] = item
+            rows.append(row)
+        return rows
+
+    def format_path(self, **path_params: Any) -> str:
+        """渲染含占位符的路径（写接口用），缺参数直接本地拒绝。"""
+        if not self.path_params:
+            return self.path
+        values = {k: v for k, v in path_params.items() if v is not None}
+        missing = [k for k in self.path_params if k not in values]
+        if missing:
+            raise ERPValidationError(
+                f"接口 {self.key}（{self.path}）缺少路径参数：{', '.join(missing)}", status=400, path=self.path
+            )
+        return self.path.format(**values)
 
     def smoke_params(self) -> dict[str, Any]:
         """冒烟探测用最小安全参数：分页接口带 limit=1，其余空参数；有必填查询参数的契约带默认值。"""
@@ -367,11 +429,46 @@ _CONTRACTS: tuple[ERPContract, ...] = (
             "history=1 须指定 policy_no；limit 上限 100",
         ),
     ),
+    ERPContract(
+        key="purchase_orders_create", index=29, name="创建采购单（写侧）", category="采购",
+        description="写入采购单（仅写入明确列出的字段；未知或只读字段返回 400；不自动过账库存/结算）",
+        method="POST", path="/api/v1/purchase-orders", auth="bearer", paginated=False,
+        whitelist_source="openapi",
+        write_fields=(
+            "order_sn", "custom_order_sn", "supplier_id", "supplier_name", "warehouse_name",
+            "order_time", "purchase_currency", "amount", "purchase_user", "planned_arrival",
+            "tax_rate", "freight", "other_fee", "allocation_method", "logistics_provider",
+            "tracking_no", "qc_type", "payment_plan", "source_plan_no", "remark", "item_list",
+        ),
+        write_item_fields=("sku", "product_name", "quantity", "price", "amount", "unit_price", "box_count"),
+        notes=(
+            "写侧接口：仅在 ERP_WRITE_SIDE_ENABLED=true 且凭据就绪时启用；默认仍走本地打桩",
+            "幂等由调用方保证：写入前按 custom_order_sn / order_sn 查询既有单据，命中则复用不重复创建",
+            "POST 不自动重试（避免重复建单），重试由上层幂等查询后决定",
+        ),
+    ),
+    ERPContract(
+        key="purchase_orders_void", index=30, name="作废采购单（写侧）", category="采购",
+        description="作废无到货或入库的采购单；同一状态重复动作幂等；409 表示状态/关联校验失败",
+        method="POST", path="/api/v1/workflows/purchase-orders/{id}/void", auth="bearer", paginated=False,
+        whitelist_source="openapi",
+        path_params=("id",),
+        notes=("仅用于联调单据清理与误建单据作废；不会触发库存、付款或外部平台",),
+    ),
 )
 
 BY_KEY: dict[str, ERPContract] = {c.key: c for c in _CONTRACTS}
-BY_PATH: dict[str, ERPContract] = {c.path: c for c in _CONTRACTS}
+# 同一路径可能同时有只读 GET 与写 POST（如 /api/v1/purchase-orders）：路径索引默认取只读契约
+BY_PATH: dict[str, ERPContract] = {}
+for _c in _CONTRACTS:
+    if _c.path not in BY_PATH or _c.method == "GET":
+        BY_PATH[_c.path] = _c
 CONTRACTS: tuple[ERPContract, ...] = _CONTRACTS
+
+
+def contracts_for_path(path: str) -> tuple[ERPContract, ...]:
+    """返回该路径下的全部契约（只读 GET 与写 POST 可共存）。"""
+    return tuple(c for c in _CONTRACTS if c.path == path)
 
 
 def get_contract(key: str) -> ERPContract:
@@ -389,5 +486,5 @@ def contract_for_path(path: str) -> ERPContract:
 
 
 def listable_contracts() -> tuple[ERPContract, ...]:
-    """可 GET 的只读接口（除 access-token 外的 27 个）。"""
+    """可 GET 的只读接口（除认证与写接口外的 27 个）。"""
     return tuple(c for c in _CONTRACTS if c.method == "GET")

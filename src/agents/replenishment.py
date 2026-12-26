@@ -49,7 +49,7 @@ from src.rules.replenishment import ReplenishmentResult, compute_replenishment
 from src.rules.suppliers import SupplierSelection, select_supplier
 
 RUN_STATUSES = (
-    "OK", "STOPPED", "PENDING_APPROVAL", "APPROVED", "REJECTED", "EXECUTED_LOCAL", "FAILED",
+    "OK", "STOPPED", "PENDING_APPROVAL", "APPROVED", "REJECTED", "EXECUTED_LOCAL", "EXECUTED", "FAILED",
 )
 
 
@@ -227,7 +227,7 @@ def _state_from_approval(approval: ApprovalRecord | None) -> str:
         ApprovalState.PENDING: "PENDING_APPROVAL",
         ApprovalState.APPROVED: "APPROVED",
         ApprovalState.REJECTED: "REJECTED",
-        ApprovalState.EXECUTED: "EXECUTED_LOCAL",
+        ApprovalState.EXECUTED: "EXECUTED",
     }[approval.state]
 
 
@@ -291,7 +291,8 @@ def explain_run(run: ReplenishmentRun) -> str:
         approval_ref = run.approval.request_id if run.approval else "—"
         parts.append(
             f"已生成本地草稿 {run.draft_receipt.receipt_id} 与审批单 {approval_ref}；"
-            "审批通过前不写入；resume 后生成 PO 并写回（ERP 未提供采购写接口时为本地打桩，非真实 ERP 写入）。"
+            "审批通过前不写入；resume 后生成 PO 并写回"
+            "（写侧关闭时为本地打桩，非真实 ERP 写入；写侧开启时真实写入 ERP 并返回 ERP 单据号）。"
         )
     order = run.purchase_order
     if order is not None:
@@ -707,7 +708,8 @@ class ReplenishmentAgent:
             "policy_decision": decision.decision.value,
             "policy_version": decision.policy_version,
             "target_arrival_date": calc.target_arrival_date.isoformat(),
-            # 历史兼容字段：真实 ERP 写侧未启用（本地打桩写入）；保持字段不变以兼容既有幂等草稿
+            # 冻结字段（不随写侧开关变化）：保持 payload 哈希稳定，避免同一幂等键因开关切换
+            # 触发 idempotency_conflict；实际写入模式记录在 purchase_order.write_mode 与写回回执中
             "write_side_enabled": False,
         }
         payload_hash = hashlib.sha256(
@@ -897,19 +899,28 @@ class ReplenishmentAgent:
         )
 
     def resume(
-        self, run_id: str, *, role: str = "planner", check_date: date | None = None
+        self,
+        run_id: str,
+        *,
+        role: str = "planner",
+        check_date: date | None = None,
+        purchase_writer: Any | None = None,
     ) -> ReplenishmentRun:
-        """FR-035：审批通过后恢复续跑：写回（权威校验 + 打桩回执 + PO 号）→ 审批单 EXECUTED → 到货跟踪。
+        """FR-035：审批通过后恢复续跑：写回（权威校验 + 回执 + PO 号）→ 审批单 EXECUTED → 到货跟踪。
 
         幂等（ACC-025）：已执行/已失败/已驳回的运行重复 resume 直接返回原运行，不追加账本、步骤与 PO 号。
+
+        `purchase_writer` 用于页面级受控写侧开关：显式传入时用该写入器完成写回
+        （真实 ERP 写入或本地打桩），不传则用装配时注入的默认写入器。
         """
         require_permission(role, "resume")
+        writer = purchase_writer if purchase_writer is not None else self.purchase_writer
         run = self._load(run_id)
         if run.draft_receipt is None:
             raise DomainError(f"运行 {run_id} 无本地草稿，不能 resume")
         if run.approval is None:
             raise DomainError(f"运行 {run_id} 无审批单")
-        if run.status in ("EXECUTED_LOCAL", "FAILED", "REJECTED"):
+        if run.status in ("EXECUTED_LOCAL", "EXECUTED", "FAILED", "REJECTED"):
             return run
         if run.approval.state == ApprovalState.EXECUTED:
             if run.purchase_order is not None and run.purchase_order.po_no:
@@ -965,14 +976,15 @@ class ReplenishmentAgent:
 
         with self._po_lock:
             po_no = order.po_no or self._allocate_po_no(run.as_of)
+            order.write_mode = getattr(writer, "mode", "local_stub")
             try:
-                receipt = self.purchase_writer.write(order, po_no=po_no)
+                receipt = writer.write(order, po_no=po_no)
             except Exception as exc:  # noqa: BLE001 - 写回异常 → FAILED 短路
                 message = f"write_error: {type(exc).__name__}: {exc}"
                 order.status = "failed"
                 order.write_receipt = {
                     "po_no": order.po_no, "status": "failed", "message": message,
-                    "mode": getattr(self.purchase_writer, "mode", "local_stub"),
+                    "mode": getattr(writer, "mode", "local_stub"),
                     "erp_written": False, "written_at": _now_iso(),
                 }
                 run.stop_code = "write_error"
@@ -1002,10 +1014,17 @@ class ReplenishmentAgent:
 
         order.status = "confirmed"
         run.purchase_order = order
+        erp_written = bool(receipt.get("erp_written"))
+        note = (
+            f"审批通过后写回确认；已真实写入 ERP 采购单"
+            f"（{receipt.get('external_order_sn') or order.po_no}）"
+            if erp_written
+            else "审批通过后写回确认；回执为本地打桩（erp_written=False），未产生真实 ERP 写入"
+        )
         return self._mark_executed(
             run, order=order, receipt=receipt, role=role, check_date=check_date,
             ledger_result="executed_local",
-            note="审批通过后写回确认；ERP 无采购写接口，回执为本地打桩（erp_written=False）",
+            note=note,
         )
 
     def _mark_executed(
@@ -1032,6 +1051,14 @@ class ReplenishmentAgent:
         run.purchase_order = order
         run.stop_code = None
         run.stop_message = None
+        erp_written = bool(receipt.get("erp_written"))
+        if erp_written and ledger_result == "executed_local":
+            ledger_result = "executed_erp"
+        if erp_written and "本地打桩" in note:
+            note = (
+                "审批通过后写回确认：已真实写入 ERP 采购单"
+                f"（{receipt.get('external_order_sn') or order.po_no}）"
+            )
         self._append_purchase_ledger(
             run,
             result=ledger_result,
@@ -1054,13 +1081,19 @@ class ReplenishmentAgent:
             PipelineStep(
                 "write_erp", "OK",
                 f"PO {order.po_no} {order.status}（{order.write_mode}，erp_written={bool(receipt.get('erp_written'))}）；"
-                f"审批单 {run.approval.state.value}",
+                + (
+                    f"ERP 单据 {receipt.get('external_order_sn') or order.po_no}"
+                    f"{'（幂等复用）' if receipt.get('idempotent_hit') else ''}；"
+                    if receipt.get("erp_written") else ""
+                )
+                + f"审批单 {run.approval.state.value}",
             )
         )
         steps.append(
             PipelineStep("track_arrival", "OK", f"ETA {tracking['eta']}，状态 {tracking['state']}"),
         )
-        return self._finish(run, "EXECUTED_LOCAL", steps)
+        final_status = "EXECUTED" if erp_written else "EXECUTED_LOCAL"
+        return self._finish(run, final_status, steps)
 
     def refresh_tracking(
         self,
