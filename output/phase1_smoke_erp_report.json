@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-26T02:26:39+00:00",
+  "generated_at": "2026-12-26T06:15:59+00:00",
   "base_url": "https://47.107.76.124/lingxing-erp",
   "mode": "readonly",
   "write_side_enabled": false,
@@ -16,7 +16,7 @@
       "params": {},
       "ok": true,
       "status": 200,
-      "elapsed_ms": 14,
+      "elapsed_ms": 58,
       "total": null,
       "items": null,
       "error": null
@@ -33,7 +33,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 297,
+      "elapsed_ms": 226,
       "total": null,
       "items": null,
       "error": null
@@ -48,7 +48,7 @@
       "params": {},
       "ok": true,
       "status": 200,
-      "elapsed_ms": 19,
+      "elapsed_ms": 20,
       "total": null,
       "items": null,
       "error": null
@@ -65,7 +65,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 16,
+      "elapsed_ms": 20,
       "total": 1382,
       "items": 1,
       "error": null
@@ -82,7 +82,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 15,
+      "elapsed_ms": 16,
       "total": 1382,
       "items": 1,
       "error": null
@@ -99,7 +99,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 15,
+      "elapsed_ms": 17,
       "total": 371,
       "items": 1,
       "error": null
@@ -116,7 +116,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 16,
+      "elapsed_ms": 244,
       "total": 516,
       "items": 1,
       "error": null
@@ -133,7 +133,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 16,
+      "elapsed_ms": 31,
       "total": 26,
       "items": 1,
       "error": null
@@ -150,7 +150,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 16,
+      "elapsed_ms": 31,
       "total": 852,
       "items": 1,
       "error": null
@@ -167,7 +167,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 17,
+      "elapsed_ms": 32,
       "total": 799,
       "items": 1,
       "error": null
@@ -184,7 +184,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 18,
+      "elapsed_ms": 49,
       "total": 1154496,
       "items": 1,
       "error": null
@@ -199,7 +199,7 @@
       "params": {},
       "ok": true,
       "status": 200,
-      "elapsed_ms": 94,
+      "elapsed_ms": 134,
       "total": null,
       "items": null,
       "error": null
@@ -214,7 +214,7 @@
       "params": {},
       "ok": true,
       "status": 200,
-      "elapsed_ms": 30,
+      "elapsed_ms": 26,
       "total": null,
       "items": null,
       "error": null
@@ -248,7 +248,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 16,
+      "elapsed_ms": 18,
       "total": 1565,
       "items": 1,
       "error": null
@@ -265,7 +265,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 16,
+      "elapsed_ms": 18,
       "total": 2166,
       "items": 1,
       "error": null
@@ -282,7 +282,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 19,
+      "elapsed_ms": 15,
       "total": 11247,
       "items": 1,
       "error": null
@@ -299,7 +299,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 21,
+      "elapsed_ms": 13,
       "total": 1,
       "items": 1,
       "error": null
@@ -316,7 +316,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 63,
+      "elapsed_ms": 30,
       "total": 1154496,
       "items": 1,
       "error": null
@@ -333,7 +333,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 79,
+      "elapsed_ms": 19,
       "total": 547,
       "items": 1,
       "error": null
@@ -350,7 +350,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 46,
+      "elapsed_ms": 17,
       "total": 1154496,
       "items": 1,
       "error": null
@@ -367,7 +367,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 52,
+      "elapsed_ms": 14,
       "total": 1565,
       "items": 1,
       "error": null
@@ -384,7 +384,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 459,
+      "elapsed_ms": 457,
       "total": 43920,
       "items": 1,
       "error": null
@@ -433,7 +433,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 45,
+      "elapsed_ms": 17,
       "total": 1382,
       "items": 1,
       "error": null
@@ -450,7 +450,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 18,
+      "elapsed_ms": 31,
       "total": 7228,
       "items": 1,
       "error": null
@@ -468,7 +468,7 @@
       },
       "ok": true,
       "status": 200,
-      "elapsed_ms": 14,
+      "elapsed_ms": 32,
       "total": 2,
       "items": 1,
       "error": null

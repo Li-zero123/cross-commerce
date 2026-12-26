@@ -29,6 +29,15 @@ def _as_bool(value: str | None, default: bool) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _as_int(value: str | None, default: int) -> int:
+    if value is None or not str(value).strip():
+        return default
+    try:
+        return int(str(value).strip())
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True)
 class Settings:
     erp_base_url: str = "https://47.107.76.124/lingxing-erp"
@@ -59,6 +68,7 @@ class Settings:
     erp_demo_sku: str = "TEE-RD-S"
     golden_dir: Path = GOLDEN_DIR
     state_dir: Path = STATE_DIR
+    state_retention_max_items: int = 100  # 每类状态文件保留上限（0 = 不限制；超限归档）
     activities_file: Path = ACTIVITIES_FILE
 
     def erp_credentials_ready(self) -> bool:
@@ -106,6 +116,7 @@ class Settings:
             "erp_demo_as_of": self.erp_demo_as_of,
             "erp_demo_sku": self.erp_demo_sku,
             "state_dir": str(self.state_dir),
+            "state_retention_max_items": self.state_retention_max_items,
             "activities_file": str(self.activities_file),
         }
 
@@ -148,5 +159,6 @@ def load_settings(
         erp_demo_as_of=env.get("ERP_DEMO_AS_OF", "2026-03-31"),
         erp_demo_sku=env.get("ERP_DEMO_SKU", "TEE-RD-S"),
         state_dir=Path(env.get("APP_STATE_DIR") or STATE_DIR),
+        state_retention_max_items=_as_int(env.get("STATE_RETENTION_MAX_ITEMS"), 100),
         activities_file=Path(env.get("APP_ACTIVITIES_FILE") or ACTIVITIES_FILE),
     )

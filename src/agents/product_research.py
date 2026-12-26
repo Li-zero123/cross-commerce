@@ -19,6 +19,7 @@ from decimal import Decimal
 from typing import Any, Callable, Mapping, Protocol, Sequence
 from uuid import uuid4
 
+from src.observability import timed
 from src.agents.run_index import research_run_record
 from src.repositories.snapshot import TTLCache
 from src.rules.product_research import (
@@ -476,6 +477,17 @@ class ProductResearchAgent:
         return [], None, f"ERP supplier-quotes：{diag}", False
 
     def run(
+        self,
+        request: ResearchRequest,
+        *,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> ResearchRun:
+        with timed("agent", "product_research", meta={"keyword": request.keyword, "marketplace": request.marketplace}) as slot:
+            run = self._run_impl(request, on_event=on_event)
+            slot["outcome"] = run.status
+            return run
+
+    def _run_impl(
         self,
         request: ResearchRequest,
         *,

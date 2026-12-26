@@ -45,8 +45,8 @@ PAGE_FINANCE = "财务对账 Agent"
 _AGENT_CARDS: tuple[tuple[str, str, str, str], ...] = (
     (
         AGENT_SUPPLY,
-        "覆盖自动补货、销量预测与库存优化：补货数量、供应商评分、采购单审批与到货跟踪。",
-        "自动补货 · 销量预测 · 库存优化",
+        "按规格四场景组织：补货数量决策、采购计划（供应商选择）、采购执行（下单与审批）、端到端闭环与断点恢复。",
+        "补货决策 · 采购计划 · 采购执行 · 闭环恢复",
         "home-goto-supply",
     ),
     (
@@ -57,7 +57,7 @@ _AGENT_CARDS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         AGENT_FINANCE,
-        "先核口径、再拆要素、最后解释差异：SKU 利润桥、报表口径穿透、结算对账与月末回刷。",
+        "核口径、拆利润、对差异：ERP 线上口径与课堂口径隔离，只读分析。",
         "利润桥 · 结算对账 · 回刷历史",
         "home-goto-finance",
     ),
@@ -221,7 +221,7 @@ def render_home_page(services: dict[str, Any]) -> None:
         )
         st.caption("审批需 approver 角色；批准后由 planner 触发 resume（权威校验 + 写 PO 本地打桩 + 到货跟踪）。")
     else:
-        st.caption("暂无待审批采购单：在「智能供应链 Agent → 自动补货」运行后生成。")
+        st.caption("暂无待审批采购单：在「智能供应链 Agent → 1. 补货决策」运行后生成。")
 
     st.markdown("#### 最近运行（跨 Agent 运行索引）")
     if records:
@@ -264,7 +264,7 @@ def render_approval_page(services: dict[str, Any]) -> None:
     c4.metric("驳回 / 失败", counts.get("REJECTED", 0) + counts.get("FAILED", 0))
 
     if not items:
-        st.info("暂无审批单：请先在「智能供应链 Agent → 自动补货」运行一次生成采购草稿与审批单。")
+        st.info("暂无审批单：请先在「智能供应链 Agent → 1. 补货数量决策」运行一次生成采购草稿与审批单。")
         if st.button("前往智能供应链 Agent", key="approval-center-goto-supply"):
             _goto(PAGE_SUPPLY)
         return
@@ -498,7 +498,7 @@ def render_audit_page(services: dict[str, Any]) -> None:
     with tab_ledger:
         st.markdown("#### 智能供应链动作账本")
         if not all_ledger:
-            st.caption("动作账本暂无记录：在「智能供应链 Agent → 自动补货」运行一次后生成。")
+            st.caption("动作账本暂无记录：在「智能供应链 Agent → 1. 补货决策」运行一次后生成。")
         else:
             actions = sorted({str(r.get("action_type") or "") for r in all_ledger})
             risks = sorted({str(r.get("risk_level") or "") for r in all_ledger})

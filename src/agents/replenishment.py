@@ -23,6 +23,7 @@ from decimal import Decimal
 from typing import Any, Mapping
 from uuid import uuid4
 
+from src.observability import timed
 from src.adapters.purchase_order_writer import LocalStubPurchaseOrderWriter
 from src.agents.replenishment_codec import decode_run, encode_run
 from src.agents.replenishment_inputs import ReplenishmentInputs
@@ -509,6 +510,25 @@ class ReplenishmentAgent:
 
     # ------------------------------------------------------------ 主运行
     def run(
+        self,
+        inputs: ReplenishmentInputs,
+        *,
+        role: str = "planner",
+        autonomy: AutonomyLevel | str = "semi",
+        idempotency_key: str | None = None,
+        policy_version: str | None = None,
+    ) -> ReplenishmentRun:
+        with timed("agent", "supply_chain", meta={"sku": inputs.sku, "role": str(role)}) as slot:
+            run = self._run_impl(
+                inputs, role=role, autonomy=autonomy,
+                idempotency_key=idempotency_key, policy_version=policy_version,
+            )
+            slot["outcome"] = run.status
+            if run.status == "FAILED":
+                slot["status"] = "error"
+            return run
+
+    def _run_impl(
         self,
         inputs: ReplenishmentInputs,
         *,

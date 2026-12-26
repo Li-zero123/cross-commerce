@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.observability import timed
 from src.config import Settings
 from src.domain.errors import LLMError
 from src.domain.ports import LLMPort  # noqa: F401 - 结构协议参考
@@ -48,25 +49,32 @@ class _HTTPLLM:
         return bool(self._api_key and self._base_url and self._model)
 
     def _post(self, url: str, payload: dict[str, Any], headers: dict[str, str]) -> Any:
-        if not self.is_available():
-            raise LLMError("LLM 未配置：请设置 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL")
-        import httpx
+        with timed("llm", self._model or type(self).__name__) as slot:
+            if not self.is_available():
+                raise LLMError("LLM 未配置：请设置 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL")
+            import httpx
 
-        client = self._session
-        if client is None:
-            client = httpx.Client(timeout=self._timeout, follow_redirects=True)
-            self._session = client
-            self._owns_session = True
-        try:
-            return client.request(
-                "POST",
-                url,
-                json=payload,
-                headers={"content-type": "application/json", **headers},
-                timeout=self._timeout,
-            )
-        except Exception as exc:  # noqa: BLE001 - 网络异常统一封装为 LLMError（不含 Key）
-            raise LLMError(f"LLM 请求失败：{type(exc).__name__}: {exc}") from exc
+            client = self._session
+            if client is None:
+                client = httpx.Client(timeout=self._timeout, follow_redirects=True)
+                self._session = client
+                self._owns_session = True
+            try:
+                resp = client.request(
+                    "POST",
+                    url,
+                    json=payload,
+                    headers={"content-type": "application/json", **headers},
+                    timeout=self._timeout,
+                )
+            except Exception as exc:  # noqa: BLE001 - 网络异常统一封装为 LLMError（不含 Key）
+                raise LLMError(f"LLM 请求失败：{type(exc).__name__}: {exc}") from exc
+            code = getattr(resp, "status_code", None)
+            if isinstance(code, int):
+                slot["http_status"] = code
+                if code >= 400:
+                    slot["status"] = "error"
+            return resp
 
     def close(self) -> None:
         if self._session is not None and self._owns_session:

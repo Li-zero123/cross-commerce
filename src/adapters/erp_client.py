@@ -13,6 +13,7 @@ import requests
 import urllib3
 from urllib3.exceptions import InsecureRequestWarning
 
+from src.observability import timed
 from src.adapters.erp_contracts import ERPContract, get_contract
 from src.domain.errors import (
     ERPAuthError,
@@ -111,11 +112,16 @@ class ERPClient:
     # ------------------------------------------------------------------ 只读查询
     def get_raw(self, contract_key: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """调用只读 GET 接口并返回完整 JSON 对象；参数不在白名单/分页越界时本地直接拒绝。"""
-        contract = get_contract(contract_key)
-        if contract.method != "GET":
-            raise ERPValidationError(f"接口 {contract.key} 为 {contract.method}，不能通过 get_raw 调用")
-        clean = contract.validate_params(params)
-        return self._authorized_get(contract, clean)
+        with timed("erp", contract_key) as slot:
+            try:
+                contract = get_contract(contract_key)
+                if contract.method != "GET":
+                    raise ERPValidationError(f"接口 {contract.key} 为 {contract.method}，不能通过 get_raw 调用")
+                clean = contract.validate_params(params)
+                return self._authorized_get(contract, clean)
+            except Exception:
+                slot["status"] = "error"
+                raise
 
     def get_page(self, contract_key: str, params: Mapping[str, Any] | None = None) -> ERPPage:
         """调用列表分页接口，解析统一分页信封为 ERPPage。"""

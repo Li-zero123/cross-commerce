@@ -14,7 +14,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from src.agents.finance_inputs import FinanceInputs
 from src.agents.run_index import finance_run_record
@@ -33,6 +33,18 @@ from src.rules.finance_profit import (
     sensitivity_from_summary,
     summarize_profit,
 )
+from src.rules.finance_scenarios import (
+    ClassroomProfitResult,
+    DifferencePriority,
+    FeeDisputeEvidence,
+    RefundCostReversal,
+    assess_refund_cost_reversal,
+    build_fee_dispute_evidence,
+    classroom_sensitivity_from_result,
+    result_priorities,
+    run_classroom_profit,
+)
+from src.rules.profit import SkuAggregation, SkuContribution, aggregate_sku_contribution
 from src.rules.invoice_matching import (
     INVOICE_CHECK_LABELS,
     InvoiceCheckRow,
@@ -568,6 +580,37 @@ class FinanceAgent:
             caliber_version=str(after.get("caliber_version") or CALIBER_VERSION),
         )
 
+    # -------------------------------------------------------------- 场景规则（FR-043/044/046/050~053）
+    def analyze_classroom_profit(self, **kwargs: Any) -> ClassroomProfitResult:
+        """规格 §7.3.1 课堂基准利润桥：汇率三要素缺失即停，不写 ERP/不改状态。"""
+        return run_classroom_profit(**kwargs)
+
+    def classroom_sensitivity(self, result: ClassroomProfitResult, *, delta: object = "50") -> dict[str, Any]:
+        """规格 §7.3.3 课堂基准单因素敏感性（变动量可调）。"""
+        return classroom_sensitivity_from_result(result, delta=delta)
+
+    def sensitivity_for_summary(self, summary: ProfitSummary, *, delta: object = "50") -> ProfitSensitivity:
+        """基于已运行 ERP 利润桥汇总重算敏感性（变动量可调）。"""
+        return sensitivity_from_summary(summary, delta=delta)
+
+    def aggregate_multi_sku(self, rows: Sequence[SkuContribution]) -> SkuAggregation:
+        """FR-046 多 SKU 利润率合计：先汇总金额再算比率，禁止行均值。"""
+        return aggregate_sku_contribution(rows)
+
+    def difference_priorities(self, result: Any) -> dict[tuple[str, str], DifferencePriority]:
+        """FR-050 差异排序三维度：影响规模 / 证据完整度 / 解决期限 + 可行动性。"""
+        return result_priorities(result)
+
+    def build_dispute_evidence(self, differences: Sequence[Any], **kwargs: Any) -> FeeDisputeEvidence:
+        """FR-051 费用争议证据清单；缺费率版本只标「待核对」。"""
+        return build_fee_dispute_evidence(differences, **kwargs)
+
+    def assess_refund_cost_reversal(
+        self, refund_type: object, **kwargs: Any
+    ) -> RefundCostReversal:
+        """FR-052 退款成本回转判定；退款不自动冲回已核定净成本。"""
+        return assess_refund_cost_reversal(refund_type, **kwargs)
+
     # -------------------------------------------------------------- 利润桥分析
     def analyze_profit(
         self,
@@ -809,4 +852,8 @@ __all__ = [
     "invoice_check_label",
     "CALIBER_VERSION",
     "CALIBER_DEFINITIONS",
+    "ClassroomProfitResult",
+    "DifferencePriority",
+    "FeeDisputeEvidence",
+    "RefundCostReversal",
 ]

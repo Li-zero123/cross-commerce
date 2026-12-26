@@ -45,6 +45,16 @@ def _app() -> AppTest:
     return at
 
 
+SNAPSHOT_SOURCE = "本地 ERP 快照（离线）"
+
+
+def _use_snapshot(at: AppTest, *keys: str) -> None:
+    """离线测试：把页面数据源切到本地 ERP 快照（默认 TEE-RD-S @ 2026-03-31），避免真实 ERP 调用。"""
+    for key in keys or ("repl-source",):
+        at.radio(key=key).set_value(SNAPSHOT_SOURCE).run()
+        assert not at.exception
+
+
 def _df_has(at: AppTest, text: str) -> bool:
     """DataFrame 宽表在 repr 中会被截断，按单元格逐列检查。"""
     for df in at.dataframe:
@@ -97,6 +107,8 @@ def test_system_page_renders_without_exception():
     assert at.radio(key="nav-page").value == "系统状态与接口探测"
     assert any("未检测到 ERP_APP_ID" in w.value for w in at.warning)
     assert len(at.radio(key="nav-page").options) == 8
+    assert ("已登记契约", "28") in {(m.label, m.value) for m in at.metric}
+    assert any("28 接口契约台账" in e.label for e in at.expander)
 
 
 def test_rules_golden_page_all_pass():
@@ -181,17 +193,83 @@ def test_finance_recon_tab_runs_demo_and_history_tab():
     assert _df_has(at, "FIN-P-")
 
 
-def test_replenishment_page_runs_demo_and_approval_flow():
+def test_finance_rebuilt_scenes_classroom_dispute_and_sensitivity():
+    at = _app()
+    at.radio(key="nav-page").set_value("财务对账 Agent").run()
+    assert [t.label for t in at.get("tabs")] == ["口径", "利润桥", "结算对账", "决策分析", "运行历史"]
+    # §7.3.1 课堂利润桥一键填充 + 复算 + 缺汇率日期即停
+    at.button(key="fin-cl-fill").click().run()
+    at.button(key="fin-cl-run").click().run()
+    assert not at.exception
+    cl = at.session_state["fin_classroom_profit"]
+    assert cl.status == "OK" and str(cl.bridge.contribution_profit) == "300.00"
+    assert ("贡献率", "35.29%") in {(m.label, m.value) for m in at.metric}
+    at.text_input(key="fin-cl-fx-date").set_value("").run()
+    at.button(key="fin-cl-run").click().run()
+    assert not at.exception
+    assert at.session_state["fin_classroom_profit"].status == "STOPPED"
+
+    # §7.3.2 课堂对账：一单多条行膨胀 + 缺费率版本只标待核对
+    at.button(key="fin-cr-fill").click().run()
+    at.button(key="fin-cr-run").click().run()
+    assert not at.exception
+    cr = at.session_state["fin_classroom_recon"]
+    assert len(cr["result"].row_inflated) == 1
+    assert cr["dispute"].status == "待核对"
+    assert _df_has(at, "SO-CLASS-001") and _df_has(at, "缺失（待核对）")
+
+    # FR-052 退款成本回转待补证据
+    at.selectbox(key="fin-rev-type").set_value("退回可售").run()
+    at.button(key="fin-rev-run").click().run()
+    assert not at.exception
+    assert at.session_state["fin_cost_reversal"].status == "待补证据"
+
+    # §7.3.3 + FR-046/053 敏感性可调 + 多 SKU 合计
+    metrics = {(m.label, m.value) for m in at.metric}
+    assert ("合计贡献率（正确）", "82.73%") in metrics
+    assert ("行均值（仅对照，禁止使用）", "50.00%") in metrics
+    at.number_input(key="fin-sens-delta").set_value(100.0).run()
+    assert not at.exception
+
+    # FR-050/051 ERP 差异排序三维度 + 费用争议证据清单
+    at.button(key="fin-recon-run").click().run()
+    assert not at.exception
+    assert _df_has(at, "金额影响规模") and _df_has(at, "解决期限") and _df_has(at, "证据完整度")
+    at.button(key="fin-dispute-run").click().run()
+    assert not at.exception
+    assert at.session_state["fin_dispute_evidence"].status == "待核对"
+
+
+def test_finance_history_compare_uses_same_kind_runs():
+    """历史对比只选同类型记录：利润桥与结算对账混合时不得默认错配报 ValueError。"""
+    at = _app()
+    at.radio(key="nav-page").set_value("财务对账 Agent").run()
+    # 构造混合类型运行（利润桥 2 次 + 结算对账 2 次）
+    at.button(key="fin-profit-run").click().run()
+    at.button(key="fin-profit-run").click().run()
+    at.button(key="fin-recon-run").click().run()
+    at.button(key="fin-recon-run").click().run()
+    assert not at.exception
+    assert not at.error
+    assert any(b.key == "fin-cmp-run" for b in at.button)
+    at.button(key="fin-cmp-run").click().run()
+    assert not at.exception
+    assert not at.error
+    assert at.session_state.get("fin_cmp_delta") is not None
+
+
+def test_replenishment_page_runs_snapshot_and_approval_flow():
     at = _app()
     at.radio(key="nav-page").set_value("智能供应链 Agent").run()
     assert not at.exception
     assert any("智能供应链 Agent" in h.value for h in at.header)
-    run_buttons = [b for b in at.button if b.label.startswith("运行智能供应链 Agent")]
+    _use_snapshot(at)
+    run_buttons = [b for b in at.button if b.key == "repl-run"]
     assert len(run_buttons) == 1 and not run_buttons[0].disabled
     run_buttons[0].click().run()
     assert not at.exception
     assert any("PENDING_APPROVAL" in s.value for s in at.metric or [])
-    assert any("2808.00" in s.value for s in at.metric or [])
+    assert any("936.00" in s.value for s in at.metric or [])
     approve_buttons = [b for b in at.button if b.label == "批准"]
     assert len(approve_buttons) == 1
     approve_buttons[0].click().run()
@@ -201,6 +279,21 @@ def test_replenishment_page_runs_demo_and_approval_flow():
     resume_buttons[0].click().run()
     assert not at.exception
     assert any("EXECUTED_LOCAL" in s.value for s in at.metric or [])
+
+
+def test_replenishment_execution_details_tolerates_missing_purchase_order():
+    """回归：历史运行/早停运行可能没有 purchase_order，执行详情不得因 order.po_no 崩溃。"""
+    at = _app()
+    at.radio(key="nav-page").set_value("智能供应链 Agent").run()
+    _use_snapshot(at)
+    run_buttons = [b for b in at.button if b.key == "repl-run"]
+    run_buttons[0].click().run()
+    assert not at.exception
+    assert at.session_state["repl_run"].purchase_order is not None
+    at.session_state["repl_run"].purchase_order = None
+    at.run()
+    assert not at.exception
+    assert any("未生成（待审批）" in str(m.value) for m in at.metric)
 
 
 def _patch_erp_selection_offline(monkeypatch):
@@ -294,39 +387,42 @@ def test_product_research_reference_params_button_fills_price_and_cost(monkeypat
     assert any("请重新点击" in w.value for w in at.warning)
 
 
-def test_supply_chain_forecast_tab_runs_demo():
+def test_supply_chain_forecast_tab_runs_snapshot():
     at = _app()
     at.radio(key="nav-page").set_value("智能供应链 Agent").run()
     assert not at.exception
+    _use_snapshot(at, "fc-source")
     btn = [b for b in at.button if b.key == "fc-run"]
     assert len(btn) == 1
     btn[0].click().run()
     assert not at.exception
-    assert any("4.0000" in m.value for m in at.metric or [])
-    assert any("平稳" in m.value for m in at.metric or [])
+    assert any("4.9691" in m.value for m in at.metric or [])
+    assert any("上升" in m.value for m in at.metric or [])
     assert any("销量预测基线" in i.value for i in at.info or [])
 
 
 def test_supply_chain_replenishment_with_forecast_baseline_checkbox():
     at = _app()
     at.radio(key="nav-page").set_value("智能供应链 Agent").run()
+    _use_snapshot(at)
     at.checkbox(key="repl-use-forecast").set_value(True).run()
     at.button(key="repl-run").click().run()
     assert not at.exception
-    assert any("2808.00" in m.value for m in at.metric or [])
+    assert any("936.00" in m.value for m in at.metric or [])
     assert any("2026-04-20" in str(df.value) for df in at.dataframe)
 
 
-def test_supply_chain_inventory_tab_runs_golden():
+def test_supply_chain_inventory_tab_runs_snapshot():
     at = _app()
     at.radio(key="nav-page").set_value("智能供应链 Agent").run()
     assert not at.exception
+    _use_snapshot(at, "inv-source")
     btn = [b for b in at.button if b.key == "inv-run"]
     assert len(btn) == 1
     btn[0].click().run()
     assert not at.exception
-    assert any("300" in m.value for m in at.metric or [])  # 可售库存
-    assert any("3750.00" in m.value for m in at.metric or [])  # 资金占用
+    assert any("158" in m.value for m in at.metric or [])  # 可售库存
+    assert any("6162.00" in m.value for m in at.metric or [])  # 资金占用
     assert any("待核对" in str(df.value) for df in at.dataframe)
     assert any("仅分析与建议" in i.value for i in at.info or [])
 
@@ -334,6 +430,7 @@ def test_supply_chain_inventory_tab_runs_golden():
 def test_supply_chain_audit_tab_filters_and_policy_version_flow():
     at = _app()
     at.radio(key="nav-page").set_value("智能供应链 Agent").run()
+    _use_snapshot(at)
     at.button(key="repl-run").click().run()
     assert not at.exception
     # 审计看板：默认展示账本记录与聚合
@@ -440,6 +537,7 @@ def test_selection_pipeline_records_stage_progress_and_charts_render(monkeypatch
 def test_supply_chain_po_write_stub_role_check_and_tracking_ui():
     at = _app()
     at.radio(key="nav-page").set_value("智能供应链 Agent").run()
+    _use_snapshot(at)
     at.button(key="repl-run").click().run()
     assert not at.exception
     run = at.session_state["repl_run"]
@@ -476,6 +574,7 @@ def test_supply_chain_po_write_stub_role_check_and_tracking_ui():
 def test_workbench_home_and_approval_center_flow():
     at = _app()
     at.radio(key="nav-page").set_value("智能供应链 Agent").run()
+    _use_snapshot(at)
     at.button(key="repl-run").click().run()
     assert not at.exception
 
@@ -519,6 +618,7 @@ def test_workbench_home_and_approval_center_flow():
 def test_global_audit_records_filters_ledger_and_exports():
     at = _app()
     at.radio(key="nav-page").set_value("智能供应链 Agent").run()
+    _use_snapshot(at)
     at.button(key="repl-run").click().run()
     at.radio(key="nav-page").set_value("财务对账 Agent").run()
     at.button(key="fin-profit-run").click().run()
@@ -609,61 +709,6 @@ def test_selection_pipeline_shows_review_fallback_note_and_score_reasons(monkeyp
     assert any("Alibaba 国际站（本期未接入" in c.value for c in at.caption)
 
 
-# ------------------------------------------------- 选品页面重建（11 问题/参数/口径展示）
-def test_selection_chat_preset_questions_fill_and_route_supplier_with_filters(monkeypatch):
-    _patch_selection_sources(monkeypatch)
-    at = _app()
-    at.radio(key="nav-page").set_value("选品分析 Agent").run()
-    assert not at.exception
-    options = list(at.selectbox(key="pr-chat-preset").options)
-    assert len(options) == 11
-    assert "1. 完整调研" in options[0] and "11. 通用问答" in options[10]
-    at.selectbox(key="pr-chat-preset").set_value(options[7]).run()
-    at.button(key="pr-chat-fill").click().run()
-    assert not at.exception
-    assert "1688" in at.text_area(key="pr-chat-input").value
-    at.button(key="pr-chat-run").click().run()
-    assert not at.exception
-    assert any("单工具查询" in m.value for m in at.markdown)
-    assert any("供应商寻源" in e.label for e in at.expander)
-    assert any("实际生效参数" in c.value and "supplier_max_price_cny" in c.value for c in at.caption)
-    assert any("Alibaba 国际站（本期未接入" in c.value for c in at.caption)
-
-
-def test_selection_chat_cny_cost_and_asin_sku_questions(monkeypatch):
-    _patch_selection_sources(monkeypatch)
-    at = _app()
-    at.radio(key="nav-page").set_value("选品分析 Agent").run()
-
-    at.text_area(key="pr-chat-input").set_value(
-        "宠物饮水机采购成本为 40 元人民币，在亚马逊美国站售价 29.99 美元，扣除佣金、物流和 FBA 费用后，净利润是多少？"
-    ).run()
-    at.button(key="pr-chat-run").click().run()
-    assert not at.exception
-    assert any("单工具查询" in m.value for m in at.markdown)
-    assert any("实际生效参数" in c.value and "unit_cost_conversion" in c.value for c in at.caption)
-
-    at.text_area(key="pr-chat-input").set_value("亚马逊的 ASIN 和 SKU 有什么区别？请举例说明。").run()
-    at.button(key="pr-chat-run").click().run()
-    assert not at.exception
-    assert any("唯一标识" in m.value and "库存编码" in m.value for m in at.markdown)
-
-
-def test_selection_pipeline_shows_review_fallback_note_and_score_reasons(monkeypatch):
-    _patch_selection_sources(monkeypatch)
-    at = _app()
-    at.radio(key="nav-page").set_value("选品分析 Agent").run()
-    at.button(key="pr-fill-example").click().run()
-    assert not at.exception
-    at.button(key="pr-run").click().run()
-    assert not at.exception
-    # 逐条评论未取得时明确提示回退口径
-    assert any("逐条公开评论未取得" in w.value for w in at.warning)
-    # 评分表包含各维度得分理由
-    assert _df_has(at, "评分理由") and _df_has(at, "评论数中位数")
-    # 供应商寻源标明 Alibaba 本期未接入
-    assert any("Alibaba 国际站（本期未接入" in c.value for c in at.caption)
-
 
 def test_selection_pipeline_shows_erp_customer_voice_and_supplier_quotes(monkeypatch, tmp_path):
     from src.adapters.erp_selection_data import ErpSelectionData
@@ -712,3 +757,98 @@ def test_selection_pipeline_shows_erp_customer_voice_and_supplier_quotes(monkeyp
     assert any(
         "ERP 报价状态" in c.value and "effective 1 条" in c.value for c in at.caption
     )
+
+
+def test_supply_chain_snapshot_source_runs_offline_and_stop_banner_once():
+    """本地 ERP 快照（离线）可一键跑通补货闭环；停止横幅只渲染一次。"""
+    at = _app()
+    at.radio(key="nav-page").set_value("智能供应链 Agent").run()
+    assert not at.exception
+    at.radio(key="repl-source").set_value("本地 ERP 快照（离线）").run()
+    assert not at.exception
+    assert any("TEE-RD-S @ 2026-03-31" in str(s.value) or "TEE-RD-S @ 2026-03-31" in (s.options or [])
+               for s in [at.selectbox(key="repl-snapshot")])
+    assert any("离线快照" in c.value for c in at.caption)
+
+    # 预算不足 → 受控停止；停止横幅只在页面顶部出现一次（不再在多个页签各渲染一次）
+    at.text_input(key="repl-idem").set_value("SNAP-TEST-STOP-1").run()
+    at.number_input(key="repl-budget").set_value(100.0).run()
+    at.button(key="repl-run").click().run()
+    assert not at.exception
+    run = at.session_state["repl_run"]
+    assert run.status == "STOPPED" and run.stop_code == "budget_conflict"
+    assert len([e for e in at.error if str(e.value).startswith("已停止")]) == 1
+
+    # 预算充足 → PENDING_APPROVAL → 批准 → resume 写 PO 本地打桩
+    at.number_input(key="repl-budget").set_value(10000.0).run()
+    at.text_input(key="repl-idem").set_value("SNAP-TEST-OK-1").run()
+    at.button(key="repl-run").click().run()
+    assert not at.exception
+    assert at.session_state["repl_run"].status == "PENDING_APPROVAL"
+    at.selectbox(key="repl-approval-role").set_value("approver").run()
+    at.button(key="repl-approve").click().run()
+    at.button(key="repl-resume").click().run()
+    assert not at.exception
+    run2 = at.session_state["repl_run"]
+    assert run2.status == "EXECUTED_LOCAL" and run2.purchase_order.po_no
+    assert not any(str(e.value).startswith("已停止") for e in at.error)
+
+    # 计划 / 预测 / 库存同样可走快照离线源
+    at.radio(key="plan-source").set_value("本地 ERP 快照（离线）").run()
+    at.button(key="plan-run").click().run()
+    assert not at.exception and not at.error
+    at.radio(key="fc-source").set_value("本地 ERP 快照（离线）").run()
+    at.button(key="fc-run").click().run()
+    assert not at.exception and not at.error
+    at.radio(key="inv-source").set_value("本地 ERP 快照（离线）").run()
+    at.button(key="inv-run").click().run()
+    assert not at.exception and not at.error
+
+
+def test_supply_chain_all_local_snapshots_run_and_mark_supplements():
+    """四份本地样本（纯 ERP + 3 份含补充）均可跑通到 PENDING_APPROVAL；补充项有显式标注。"""
+    from src.adapters.erp_snapshot import list_snapshots
+
+    at = _app()
+    at.radio(key="nav-page").set_value("智能供应链 Agent").run()
+    at.radio(key="repl-source").set_value("本地 ERP 快照（离线）").run()
+    assert not at.exception
+    expected_sups = {s["sku"]: len(s["meta"].get("supplements") or []) for s in list_snapshots()}
+    options = list(at.selectbox(key="repl-snapshot").options)
+    assert len(options) == len(expected_sups) >= 4
+    # 默认选中纯 ERP 样本 TEE-RD-S @ 2026-03-31
+    assert "TEE-RD-S @ 2026-03-31" in at.selectbox(key="repl-snapshot").value
+    assert any("纯 ERP 只读拉取，无人工补充" in c.value for c in at.caption)
+
+    for idx, label in enumerate(options):
+        at.selectbox(key="repl-snapshot").set_value(label).run()
+        assert not at.exception
+        sku = label.split(" @ ", 1)[0]
+        at.text_input(key="repl-idem").set_value(f"LOCAL-SNAP-TEST-{idx}").run()
+        at.button(key="repl-run").click().run()
+        assert not at.exception, label
+        run = at.session_state["repl_run"]
+        assert run.status == "PENDING_APPROVAL", (label, run.status, run.stop_code)
+        if expected_sups.get(sku, 0) > 0:
+            assert any("本地演示补充（非 ERP 实测" in c.value for c in at.caption), label
+            assert any("查看本地补充项" in e.label for e in at.expander), label
+        else:
+            assert any("纯 ERP 只读拉取，无人工补充" in c.value for c in at.caption), label
+
+
+def test_system_page_shows_observability_metrics_and_state_retention():
+    at = _app()
+    at.radio(key="nav-page").set_value("系统状态与接口探测").run()
+    assert not at.exception
+    assert any("可观测性指标" in e.label for e in at.expander)
+    assert any("状态目录保留上限" in c.value for c in at.caption)
+
+    # 运行一次离线补货后，指标聚合应出现 agent / supply_chain 调用
+    at.radio(key="nav-page").set_value("智能供应链 Agent").run()
+    at.radio(key="repl-source").set_value("本地 ERP 快照（离线）").run()
+    at.button(key="repl-run").click().run()
+    assert not at.exception
+    at.radio(key="nav-page").set_value("系统状态与接口探测").run()
+    assert not at.exception
+    assert _df_has(at, "supply_chain")
+    assert _df_has(at, "agent")

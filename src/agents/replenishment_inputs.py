@@ -14,6 +14,8 @@ from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
 from src.domain.money import to_decimal
+
+_ACTIVE_SUPPLIER_KEYWORDS = ("启用", "合作中", "正常")  # ERP 供应商主数据中表示在用/可合作的状态
 from src.rules.activities import (
     ActivityWindow,
     combine_activity_calendars,
@@ -401,7 +403,9 @@ def _latest_enabled_quotes(
     for row in rows:
         if not row.get("enabled", True):
             continue
-        if str(row.get("status") or "").lower() == "expired":
+        # 有效期以 as_of 与 valid_from/valid_to 判定；ERP 的 status=expired 按拉取当日计算，
+        # 回看历史观察日时若窗口仍覆盖 as_of 应视为有效；明确禁用/作废状态仍剔除。
+        if str(row.get("status") or "").lower() in {"disabled", "void", "invalid"}:
             continue
         valid_from = _nullable_date(row.get("valid_from"))
         valid_to = _nullable_date(row.get("valid_to"))
@@ -507,11 +511,8 @@ def build_erp_inputs(
     for q in quotes:
         code = str(q.get("supplier_code") or "")
         sup = suppliers.get(code, {})
-        compliant = (
-            "启用" in str(sup.get("status_text") or "")
-            and bool(q.get("enabled"))
-            and str(q.get("status") or "") != "expired"
-        )
+        supplier_status = str(sup.get("status_text") or "")
+        compliant = any(k in supplier_status for k in _ACTIVE_SUPPLIER_KEYWORDS) and bool(q.get("enabled"))
         offers.append(
             SupplierOffer(
                 supplier_code=code,

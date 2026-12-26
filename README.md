@@ -2,7 +2,7 @@
 
 Phase 1 已完成：Streamlit 工作台骨架 + 28 个 ERP 接口只读适配层（OpenAPI v5.1.0 只读 GET 子集）+ 领域端口/金样仓储 + 一致性快照缓存 + 测试与真实只读冒烟。
 Phase 2 已完成：确定性规则引擎（补货/供应商/利润与汇率/对账/广告/退货/知识引用）+ 控制面（风险分级/自治矩阵/策略版本/审批状态机/动作账本/RBAC）+ 16 项金样自检。
-Phase 3 第一批（自动补货）已完成：端到端编排、演示/真实 ERP/离线金样三数据源、本地草稿与审批检查点、动作账本与确定性解释，Streamlit 页面已上线。
+Phase 3 第一批（自动补货）已完成：端到端编排、真实 ERP 只读 GET / 本地 ERP 快照（离线）两数据源（页面已移除演示 SKU 与离线金样入口）、本地草稿与审批检查点、动作账本与确定性解释，Streamlit 页面已上线。
 Phase 3 第二批（选品分析）已完成：按《01_选品调研九步流程业务说明.md》对齐九个步骤（Amazon 搜索/商品详情/搜索建议、Google Trends、1688 频道页均为真实只读抓取），评论分析接入主商品星级分布与 Customers say 摘要，五维评分与报告关键假设齐全，Streamlit 页面已上线。
 Phase 3 第三批（智能供应链补齐）已完成：销量预测（确定性 7d/30d 基线 + 区间 + 置信度 + 疑似断货/促销峰值标注）、库存优化（结构拆解/账龄分桶[待核对单列]/周转与可售天数/滞销资金占用/只建议需人工确认）、审计看板与策略版本（多维过滤聚合、登记/激活/回滚/跨版本复算）、账本/草稿/检查点 JSON 持久化（data/state，重启可恢复审批与续跑）。
 Phase 3 第四批（选品分析补齐）已完成：意图识别（11 类，规则优先 + LLM 仅辅助歧义问句，失败回退规则）与意图路由（完整调研/单工具/通用问答，单工具失败降级问答）、通用问答（LLM 可用时由 LLM 回答，否则内置知识库降级并标注来源）、CLI（`python -m src.interface.cli`，/help /tools /clear /cache /history /exit）、Web 智能助手页签 + 实时阶段状态 + 图表（竞品价格、评论星级/情感、五维得分），以及 LLM 适配器（OpenAI 兼容 + Anthropic）与 FR-018 配置项。
@@ -14,7 +14,13 @@ Phase 4（工作台完整版）已完成：范围收敛为 3 Agent（移除广�
 - 选品分析：评论优先取 ERP `/customer-voice?kind=reviews`（按关键词匹配商品 SKU 后客户端过滤，无匹配回退公开评论抓取/摘要口径）；供应商阶段补充 ERP `/supplier-quotes`（报价/币种/起订量/起订金额/交期/有效期/版本/状态，保留原币种）；
 - 智能供应链：活动日历合并 ERP `/sales-policies?kind=promotion` 促销窗口（`eligible_skus` + `valid_from/valid_to`），与本地活动日历去重合并并在证据中分别标注来源；`/sales-policies` 与 `/customer-voice` 新登记为契约 #27/#28。
 
-- 业务基准：`docs/00_跨境电商 Agent 平台需求规格说明书.md`（V1.2）
+工程健壮性补齐（2026-12-26）：
+- 状态目录保留上限：`STATE_RETENTION_MAX_ITEMS`（默认 100，0=不限）；启动时自动把超限的旧 runs / checkpoints / finance_runs / drafts 归档到 `data/state/_archive/<类别>/`（不删除；未决/未完成检查点及其草稿受保护；账本与策略不动），并提供 `python scripts/prune_state.py [--stats|--dry-run|--max-items N]`；
+- 轻量可观测性：`src/observability.py` 记录 ERP / LLM / Agent 运行耗时与失败状态到 `data/state/metrics.jsonl`，系统状态页展示聚合表（调用次数 / 失败率 / 平均与最大耗时）；不记请求体/响应体/凭据；
+- 边界测试补充：并发草稿写入幂等与冲突、状态重启恢复（检查点/草稿/策略/账本/幂等复用）、长列表分页截断（max_pages 与契约 limit 上限）、大金额 Decimal 精度；
+- 页面继续精简：财务页折叠分析范围参数 / 利润桥明细 / 未匹配明细；选品页折叠九步执行状态表与助手内报告（功能与控件 key 不变）。
+
+- 业务基准：`docs/00_跨境电商 Agent 平台需求规格说明书.md`（V1.2）；实现现状与增量差异见 `docs/05_实现现状与增量说明.md`
 - 补货指标口径：`docs/02_replenishment_decision_parameters.md`
 - 选品九步业务口径：`docs/01_选品调研九步流程业务说明.md`；原爬虫/趋势 Demo 保留在 `docs/爬虫/`（只读，未修改）
 - 财务对账口径与实测记录：`docs/04_finance_recon_design.md`（参考外部 `03_profit_recon_erp_mapping.md` 的利润与对账 ERP 字段映射）
@@ -69,8 +75,9 @@ src/
     finance.py              财务对账编排：利润桥/对账分析、证据化解释、LLM 因果词护栏、口径版本化运行记录与月末回刷对比
   repositories/
     memory.py               金样 JSON 仓储 + 草稿仓储（同键同内容幂等，可选 JSON 持久化）
-    state_store.py          本地状态持久化：账本 JSONL、草稿、检查点、策略、财务运行记录、跨 Agent 运行索引（data/state）
+    state_store.py          本地状态持久化：账本 JSONL、草稿、检查点、策略、财务运行记录、跨 Agent 运行索引（data/state）；prune() 条数上限归档
     snapshot.py             TTLCache、SnapshotStore、capture_erp_snapshot
+  observability.py          轻量可观测性：ERP/LLM/Agent 耗时与失败率指标（metrics.jsonl）+ 聚合
   control/
     policy.py               风险分级（金额档位）、自治矩阵、策略版本注册/回滚/跨版本复算
     approvals.py            审批状态机（DRAFT→PENDING→APPROVED→EXECUTED，可 REJECTED）
@@ -104,8 +111,12 @@ src/
     google_trends_demo.py   Google Trends 独立演示页（复用 src/adapters/google_trends.py）
 data/golden/                只读金样示例数据（含 inventory_aging.json 演示账龄批次）
 data/activities/            活动日历数据源（promotions.json，默认空日历；APP_ACTIVITIES_FILE 可覆盖）
-data/state/                 本地运行状态（账本 JSONL / 草稿 / 检查点 / policies.json / finance_runs/ / runs/；已 gitignore，APP_STATE_DIR 可覆盖）
+data/erp_snapshots/         ERP 补货/库存数据本地快照（scripts/pull_erp_snapshot.py 只读拉取；含 TEE-RD-S 纯 ERP 样本 + 3 份显式标注本地演示补充的样本）
+data/state/                 本地运行状态（账本 JSONL / 草稿 / 检查点 / policies.json / finance_runs/ / runs/ / metrics.jsonl / _archive/；已 gitignore，APP_STATE_DIR 可覆盖）
 scripts/smoke_erp.py        28 接口真实只读冒烟
+scripts/pull_erp_snapshot.py 从 ERP 只读拉取补货/库存所需数据集并保存为本地快照（--list 查看已有快照）
+scripts/build_erp_samples.py 构建本地补货样本：只读拉取 + 显式声明的演示补充项（meta.supplements 留痕，--list 查看）
+scripts/prune_state.py      按条数上限归档本地状态目录（--stats / --dry-run / --max-items，保护未决审批与草稿）
 tests/                      pytest 单元/契约/界面测试（离线）
 ```
 
@@ -126,6 +137,7 @@ ERP_BUDGET_CNY=10000   # 自动补货预算上限（超预算即停，不擅自�
 ERP_DEMO_AS_OF=2026-03-31
 ERP_DEMO_SKU=TEE-RD-S
 # APP_STATE_DIR=D:/work/Crossr-E-commerce/data/state   # 可选：本地状态目录
+# STATE_RETENTION_MAX_ITEMS=100   # 可选：每类状态文件保留条数上限（0=不限；超限启动时归档到 _archive）
 # APP_ACTIVITIES_FILE=D:/work/Crossr-E-commerce/data/activities/promotions.json  # 可选：活动日历
 DEFAULT_SITE=US            # 默认站点（US/UK/DE/JP/CA）
 DEFAULT_CURRENCY=USD
@@ -157,7 +169,7 @@ streamlit run src/interface/streamlit_app.py
 - 「系统状态与接口探测」页：脱敏配置、ERP 连接自检（health / 认证 / me）、27 个只读 GET 接口真实探测、28 接口契约台账、缓存与快照状态。
 - 「规则引擎金样自检」页：离线运行 20 项 ACC 金样（补货/供应商/利润桥/汇率/多 SKU/敏感性/四类口径与扣费范围/结算对账差异表/缺汇率停止/缺明细不按 0/广告漏斗与加权/退货率/引用核验/零分母/控制面）。
 - 「智能供应链 Agent」页（四个页签）：
-  - 自动补货：演示 SKU `TEE-RD-S @ 2026-03-31` / 真实 ERP 只读 GET / 离线金样 JSON 三数据源；展示决策计算链、库存事实、活动峰值剔除证据、销量预测摘要、Pipeline 步骤、供应商评分、采购草稿与采购单 PO（状态/审批引用/写回回执）、审批单、到货跟踪、账本与解释；审批需选择审批角色（仅 `approver` 可批准/驳回，planner/buyer/viewer 被拒绝）且审批人须在审批链内，每次批准/驳回入账；批准后 resume 依次做权威校验 → 写 PO（本地打桩，`erp_written=False`）→ 审批单 EXECUTED → 到货跟踪，失败则 FAILED 短路；已执行/已驳回/已失败后重复 resume 与同键重跑均幂等（不追加账本、不回退状态、不重复分配 PO 号）；可勾选「目标库存使用销量预测基线」（默认关闭，保持规格最长窗口口径）；真实 ERP 下可勾选「尝试在途扫描」；辅助档 assist 下写操作 deny 并短路，不生成草稿与审批单；另有「刷新到货状态（只读 /purchase-orders）」按钮按检查日期与 ERP 实绩确认 scheduled/arrived。
+  - 自动补货：数据源仅保留 **真实 ERP（只读 GET）** 与 **本地 ERP 快照（离线）**（快照模式按快照自带 SKU/观察日自动填充，不访问网络；默认快照 `TEE-RD-S @ 2026-03-31`；停止/失败横幅只在页面顶部展示一次）；「运行角色（RBAC）」与「自治档（策略矩阵）」收进「高级选项」并附用途说明（planner 可运行+续跑 / buyer 仅运行 / viewer 只读；assist 拒绝写操作、semi/autonomous 对不可撤销采购单均强制审批）；展示决策计算链、库存事实、活动峰值剔除证据、销量预测摘要、Pipeline 步骤、供应商评分、采购草稿与采购单 PO（状态/审批引用/写回回执）、审批单、到货跟踪、账本与解释；审批需选择审批角色（仅 `approver` 可批准/驳回，planner/buyer/viewer 被拒绝）且审批人须在审批链内，每次批准/驳回入账；批准后 resume 依次做权威校验 → 写 PO（本地打桩，`erp_written=False`）→ 审批单 EXECUTED → 到货跟踪，失败则 FAILED 短路；已执行/已驳回/已失败后重复 resume 与同键重跑均幂等（不追加账本、不回退状态、不重复分配 PO 号）；可勾选「目标库存使用销量预测基线」（默认关闭，保持规格最长窗口口径）；真实 ERP 下可勾选「尝试在途扫描」；辅助档 assist 下写操作 deny 并短路，不生成草稿与审批单；另有「刷新到货状态（只读 /purchase-orders）」按钮按检查日期与 ERP 实绩确认 scheduled/arrived。
   - 销量预测：确定性 7d/30d 基线、趋势、区间、置信度、假设/限制、逐日序列疑似断货/促销峰值标注；样本不足返回未知/低置信；疑似促销峰值未被活动日历覆盖时在补货证据中计数提示（不自动剔除）。
   - 库存优化：库存结构（按仓库/本地-FBA）、账龄分桶（待核对/缺失单列，不计入滞销）、周转与可售天数（零分母未知）、滞销金额、补货/清库/调拨/账龄取证建议（全部需人工确认、不执行任何库存动作）、数据缺口与取证清单。
   - 审计看板：动作账本按动作/风险/结果/对象/策略版本/时间范围过滤与计数聚合；策略版本登记、激活/回滚与跨版本复算；策略版本注册表持久化到 `data/state/policies.json`，登记/激活/回滚自动写入账本（`action_type=policy_version`）。
@@ -186,16 +198,22 @@ python -m src.interface.cli "趋势分析 pet water fountain 英国站 过去3�
 ## 测试与冒烟
 
 ```bash
-python -m pytest                      # 374 tests（离线，含 Streamlit AppTest 与九步 Pipeline）
+python -m pytest                      # 离线测试（含 Streamlit AppTest 与九步 Pipeline）
 python scripts/smoke_erp.py --json-out output/phase1_smoke_erp_report.json
+python scripts/pull_erp_snapshot.py --sku TEE-RD-S --as-of 2026-03-31   # 拉取补货数据到 data/erp_snapshots
+python scripts/pull_erp_snapshot.py --list                              # 查看已有本地快照
+python scripts/build_erp_samples.py --list                              # 查看内置样本及各自补充项
+python scripts/build_erp_samples.py                                     # 重建全部本地样本（含补充项）
 ```
 
 最新实测结果：
 
-- `pytest`：374 passed（Phase 1 契约/客户端/仓储 + Phase 2 规则/控制面/金样 + Phase 3 自动补货/选品分析/销量预测/库存优化/审计与策略版本/持久化 + 供应链闭环（PO/写回校验/FAILED/到货确认/审批角色/活动日历/策略版本持久化）+ 选品意图路由/通用问答/LLM 适配器/CLI + 财务对账（口径/利润桥/报表穿透/敏感性/结算对账/退款单/回刷/护栏/页面）+ Phase 4 工作台（运行索引/首页/审批中心/全局审计/导出）+ 选品重建（11 个模拟问题参数路由/公开评论抓取与回退/关键词兜底/评分理由/报告章节/stream_run/页面交互）+ 只读补齐（逐单发票匹配/ERP customer-voice/ERP supplier-quotes/ERP 促销活动日历））
+- `pytest`：420 passed（Phase 1 契约/客户端/仓储 + Phase 2 规则/控制面/金样 + Phase 3 自动补货/选品分析/销量预测/库存优化/审计与策略版本/持久化 + 供应链闭环（PO/写回校验/FAILED/到货确认/审批角色/活动日历/策略版本持久化）+ 选品意图路由/通用问答/LLM 适配器/CLI + 财务对账（口径/利润桥/报表穿透/敏感性/结算对账/退款单/回刷/护栏/页面）+ Phase 4 工作台（运行索引/首页/审批中心/全局审计/导出）+ 选品重建（11 个模拟问题参数路由/公开评论抓取与回退/关键词兜底/评分理由/报告章节/stream_run/页面交互）+ 只读补齐（逐单发票匹配/ERP customer-voice/ERP supplier-quotes/ERP 促销活动日历）+ 本地 ERP 快照（拉取/离线快照源/显式补充项与样本/停止横幅单次展示/供应商状态与报价有效期口径）+ 供应链页精简（页面数据源仅真实 ERP 与本地快照；运行角色/自治档收进高级选项并说明用途）+ 幂等冲突停止提示（换新幂等键重跑指引）+ 状态条数上限归档/轻量可观测性/边界测试/页面精简/规格§18同步）
 - 金样自检：**20/20 PASS**（ACC-011/012/013/017/026/027/028/029/030/031/032/033/034/037/038/040/041/042/043/045）
 - GitHub Actions：`.github/workflows/ci.yml` 离线执行 `pytest` 与金样自检（不需要 ERP 凭据）
 - 财务对账真实只读实测（2026-12-25，`TEE-RD-XL @ 2025-12-01~07`）：`/sales-report?kind=profit` 四项（净结算 1055.47 / 平台费用 169.03 / 售出成本 274.12 / 贡献利润 781.35）与订单 `economics` 复算逐项一致（差额 0.00）；结算对账 32 单金额对平（0 差异）、1 单退款单核对一致、1 单已取消不计入；缺 `economics` 的 2026 演示订单走待补明细/缺经济快照路径不按 0
+- 本地 ERP 快照（2026-12-26）：`python scripts/pull_erp_snapshot.py --sku TEE-RD-S --as-of 2026-03-31` 从 ERP 只读拉取 products 1 / replenishment 3 / inventory 6 / sales_orders（窗口内扫描 16145 单，保留含该 SKU 的 96 单）/ supplier_quotes 4 / suppliers 26 / sales_policies 2 / inventory_aging 6，落盘 `data/erp_snapshots/TEE-RD-S_2026-03-31.json`（约 195KB）；「本地 ERP 快照（离线）」数据源一键跑通：补货建议 24 件、货值 ¥936.00、`PENDING_APPROVAL` → 批准 → resume `EXECUTED_LOCAL` + PO 本地打桩，计划/预测/库存页签同样可用；真实 ERP 即时读取同一 SKU/日期同样跑通。
+- 本地补货样本补齐（2026-12-26，`scripts/build_erp_samples.py`）：以 ERP 真实只读数据为底，对缺失 SKU 显式补充并在快照 `meta.supplements` 逐项留痕（页面标「含本地补充（非 ERP 实测）」并可展开查看，行内 `supplement=true`）：`TEE-RD-S@2026-03-31`（纯 ERP，无补充，建议 24 件 / ¥936.00）；`RA10-20261113-01-TEE-BK-XL@2026-11-29`（补 1 条 FBA 仓库存，建议 5 件 / ¥125.00）；`HL-DEMO-BOX-GY@2026-11-29`（补补货规则 safety 7 天 + FBA 仓库存 + 供应商状态启用，建议 8 件 / ¥32.00）；`MY-DEMO-R002-BK-M@2026-11-29`（补箱规 10、安全库存 5 天、FBA 仓库存、2 条销量订单共 30 件，建议 10 件 / ¥100.00）。四份样本离线均可跑通到 `PENDING_APPROVAL`。
 - 只读补齐真实实测（2026-12-26）：
   - 财务逐单发票：`TEE-RD-XL @ 2025-12-01~07` 33 单逐单向 `/commercial-invoices?source_resource=sales-orders&source_id=` 查询，0 单有发票记录（33 单 `missing`，不据此认定违规）；另抽 2026-09 订单验证正例 `SO-20260901-000364` confirmed `CI-S-20260901-1122343` 36.99 USD 与 `gross_cents=3699` 一致（`matched`），`SO-20260916-000001` 仅 draft 标 `draft_only`；
   - 选品 ERP 数据：`针织半身裙` 匹配 31 个 SKU，`customer-voice` 扫描 100 条即匹配 5 条真实评论（`SKT-OL-XS` 等；截断标记按请求条数判断），无商品匹配的关键词（如 `pet water fountain`）不发起评论扫描并回退原口径；`supplier-quotes` 10 个 SKU 返回 31 条报价（区间/交期/有效期/版本齐全），该批报价状态均为 `expired`，页面与报告按状态统计标注「有效 0 条」；
@@ -248,7 +266,7 @@ python scripts/smoke_erp.py --json-out output/phase1_smoke_erp_report.json
 
 | 环节 | 实现 | 关键口径 |
 |---|---|---|
-| 输入构造 | `agents/replenishment_inputs.py` | 演示金样（严格复现参数说明 §三 TEE-RD-S @ 2026-03-31）、真实 ERP（条件下推 `/sales-orders`，`/shipments` 无 SKU 粒度数量时保守不抵扣）、离线金样 JSON |
+| 输入构造 | `agents/replenishment_inputs.py` | 页面数据源：真实 ERP（条件下推 `/sales-orders`，`/shipments` 无 SKU 粒度数量时保守不抵扣）、本地 ERP 快照（`adapters/erp_snapshot.py`，离线复放快照记录）；演示金样（§三 `TEE-RD-S @ 2026-03-31`）与离线金样 JSON 输入构造保留给规则测试/自检，不再作为页面数据源 |
 | 决策与库存事实 | `agents/replenishment.py` + `rules/replenishment.py` | 决策计算链 9 字段 + 库存事实 4 字段；`status` 输出 `ok`/`stop`；`approval_route` 按金额档位；净缺口只扣可售 `on_hand + fba + 有效在途` |
 | 停止短路 | 同上 | 8 类停止码命中即 `STOPPED`、落检查点与账本，不建草稿、不擅自减量 |
 | 供应商 | `rules/suppliers.py` | 合规硬过滤 + 40/30/20/10 加权；无合规供应商即 `no_compliant_supplier` |
@@ -300,7 +318,7 @@ python scripts/smoke_erp.py --json-out output/phase1_smoke_erp_report.json
 
 ## 已知限制与下一步
 
-- 自动补货在真实 ERP 下以 `/sales-orders` 30 天窗口下推聚合销量；`/shipments` 无 SKU 过滤与 SKU 粒度数量，默认保守不抵扣（可在 `build_erp_inputs(include_shipments=True)` 显式开启扫描）。当前 ERP 历史日期无有效报价时会诚实停止于 `no_compliant_supplier`。
+- 自动补货在真实 ERP 下以 `/sales-orders` 30 天窗口下推聚合销量；`/shipments` 无 SKU 过滤与 SKU 粒度数量，默认保守不抵扣（可在 `build_erp_inputs(include_shipments=True)` 显式开启扫描）。报价有效期按 as_of 与 `valid_from/valid_to` 判定（ERP 拉取日的 `status=expired` 在历史观察日窗口覆盖时视为有效），供应商主数据 `启用/合作中/正常` 视为在用；默认样本 `TEE-RD-S @ 2026-03-31` 在真实 ERP 与本地快照下均可跑通到 `PENDING_APPROVAL`。其他无完整 ERP 数据的 SKU/日期仍会按停止码诚实停止。
 - 选品分析：评论分析优先尝试抓取公开逐条评论，公开评论页在真实网络环境常被重定向到登录/风控守卫页或验证码，平台不绕过并显式回退为抽样商品详情页星级分布（评论数加权）+ Amazon「Customers say」摘要口径（标注「非逐条评论」与拦截原因）；搜索量/建议 CPC/预估月销为启发式估算；类目规模为搜索结果总数代理；1688 频道页不返回店铺评分/营收/联系方式（null）；1688 主搜索页有风控，改用公开频道页，关键词需 GBK 可编码；关键词依赖 Amazon Autocomplete，不可用时按 FR-009 预设扩展词兜底并标 Low（非实时搜索建议）；FBA 费用为内置可配置规则表而非实时平台费率。
 - 选品交互层已补齐 FR-001/002/014/017：11 类意图规则识别 + LLM 辅助（仅歧义问句）、单工具共用 6h 缓存、通用问答（LLM 可用时调用，否则内置知识库降级并标注来源）、CLI（/help /tools /clear /cache /history /exit）、Web 智能助手与图表/实时阶段进度；`stream_run()` 已实现阶段事件级流式（逐阶段事件刷新步骤条），未实现逐 token 输出。
 - 供应商寻源仅接入 1688 频道页；FR-011 提到的 Alibaba 平台未接入（未绕过其反爬/登录）；1688 数据只读公开频道页，字段缺失标 null。

@@ -481,7 +481,7 @@ def _render_reference_note(current_keyword: str) -> None:
         st.success(f"已按品类「{ref_keyword}」回填参考参数（可手动修改）：\n" + "\n".join(lines))
     for warning in ref.get("warnings") or []:
         st.warning(f"未获取项：{warning}")
-    st.caption("参考值来自实时采集的市场/货源样本，非平台官方建议价；FBA 尺寸档位与目标利润率请按商品实际与经营目标设置。")
+    st.caption("参考值来自实时采集样本，非平台官方建议价；请按商品实际调整档位与目标利润率。")
 
 
 def _progress_frame(states: dict[str, str], details: dict[str, str]) -> pd.DataFrame:
@@ -497,10 +497,9 @@ def _progress_frame(states: dict[str, str], details: dict[str, str]) -> pd.DataF
 
 def _render_research_pipeline_tab(services: dict[str, Any]) -> None:
     settings = services["settings"]
-    st.markdown("#### 场景：输入品类关键词，执行九步完整调研并输出结构化报告")
     st.caption(
-        "固定顺序：市场概览 → 趋势分析 → 类目穿透 → 竞品分析 → 评论分析 → 关键词研究 → 利润测算 → 供应商寻源 → 综合评分。"
-        "趋势判定为下行、或利润率低于目标线时提前终止并说明原因；阶段数据失败会显式降级（空结构 + Low 置信度），流程继续。"
+        "市场概览 → 趋势 → 类目 → 竞品 → 评论 → 关键词 → 利润 → 供应商 → 综合评分；"
+        "趋势下行或利润率低于目标线时提前终止，阶段数据失败显式降级。"
     )
 
     c1, c2, c3 = st.columns(3)
@@ -516,28 +515,24 @@ def _render_research_pipeline_tab(services: dict[str, Any]) -> None:
     with c3:
         timeframe = st.selectbox("趋势时间范围", options=["3m", "6m", "12m", "5y"], index=2, key="pr-tf")
 
-    st.button(
-        "使用示例：美国站宠物饮水机（pet water fountain）",
+    b1, b2, _ = st.columns([1.3, 1.3, 1.4])
+    b1.button(
+        "填入示例（宠物饮水机 US）",
         key="pr-fill-example",
         on_click=_fill_pipeline_example,
         help="填入文档示例关键词与站点，不改变售价/成本与高级参数",
     )
-
-    st.caption(
-        "售价/成本默认仅为演示值（售价 $29.99、成本 $8.50，业务说明默认口径），不会随关键词自动变化；"
-        "不同品类请点下面按钮按当前关键词实时采集参考值，或直接手动修改。"
-    )
-    if st.button(
-        "按品类获取参考参数（采集市场售价与 1688 报价，填入售价/成本）",
+    b2.button(
+        "按品类取参考售价/成本",
         key="pr-suggest",
         on_click=_apply_reference_params,
         args=(services,),
         disabled=not bool(keyword.strip()),
-    ):
-        pass
+        help="按当前关键词实时采集 Amazon 价格中位数与 1688 报价中位数，回填下方售价/成本；默认值仅为演示口径",
+    )
     _render_reference_note(keyword.strip())
 
-    c4, c5, c6 = st.columns(3)
+    c4, c5, c6, c7 = st.columns(4)
     with c4:
         price_usd = st.number_input("售价 (USD)", key="pr-price", value=29.99, min_value=0.01, step=1.0, format="%.2f")
     with c5:
@@ -550,11 +545,12 @@ def _render_research_pipeline_tab(services: dict[str, Any]) -> None:
         target_margin = st.number_input(
             "目标利润率 (%)", key="pr-target", value=default_margin, min_value=0.0, step=5.0
         )
-
-    size_tier = st.selectbox(
-        "FBA 尺寸档位（按商品实际尺寸重量选择，规则表查费率）",
-        options=list(FBA_FEE_BY_TIER.keys()), key="pr-tier",
-    )
+    with c7:
+        size_tier = st.selectbox(
+            "FBA 尺寸档位",
+            options=list(FBA_FEE_BY_TIER.keys()), key="pr-tier",
+            help="按商品实际尺寸重量选择，规则表查费率",
+        )
 
     with st.expander("高级参数（采集抽样 / 逐条评论 / 1688 过滤 / 缓存）", expanded=False):
         c8, c9, c10 = st.columns(3)
@@ -628,16 +624,16 @@ def _render_research_pipeline_tab(services: dict[str, Any]) -> None:
         return
 
     st.divider()
-    st.subheader("九步执行结果")
+    st.subheader("执行结果")
     meta = st.session_state.get("pr_run_meta") or {}
     if meta:
         st.caption(
-            f"运行参数：关键词「{meta.get('keyword')}」｜站点 {meta.get('marketplace')}｜趋势范围 {meta.get('timeframe')}｜"
+            f"关键词「{meta.get('keyword')}」｜{meta.get('marketplace')}｜{meta.get('timeframe')}｜"
             f"售价 ${meta.get('price_usd')}｜成本 ${meta.get('unit_cost_usd')}｜目标利润率 {meta.get('target_margin_pct')}%｜"
-            f"FBA 档位 {meta.get('size_tier')}｜采集 {meta.get('limit')} 条 / 详情抽样 {meta.get('detail_limit')} 个 / "
-            f"逐条评论 {meta.get('max_reviews')} 条"
+            f"FBA {meta.get('size_tier')}"
             + (f"｜1688 报价上限 ¥{meta.get('supplier_max_price_cny')}" if meta.get("supplier_max_price_cny") else "")
             + (f"｜1688 起订量上限 {meta.get('supplier_max_moq')}" if meta.get("supplier_max_moq") else "")
+            + f"｜采集 {meta.get('limit')} 条 / 详情 {meta.get('detail_limit')} / 评论 {meta.get('max_reviews')} 条"
         )
     degraded_count = sum(1 for s in run.stages if getattr(s, "degraded", False))
     score_stage = run.stage("score")
@@ -664,13 +660,13 @@ def _render_research_pipeline_tab(services: dict[str, Any]) -> None:
          "说明": s.missing_reason or ""}
         for i, s in enumerate(run.stages, 1)
     ]
-    st.caption("九步执行状态（完成仅表示阶段已执行，不必然表示数据充分）")
-    st.dataframe(pd.DataFrame(step_rows), hide_index=True, width="stretch")
+    with st.expander("九步执行状态（完成仅表示阶段已执行，不必然表示数据充分）", expanded=False):
+        st.dataframe(pd.DataFrame(step_rows), hide_index=True, width="stretch")
     st.markdown("##### 分步详情")
     for stage in run.stages:
         _render_research_stage(stage)
 
-    with st.expander("结论与证据表（来源 / 证据 / 置信度 / 数据更新时间）", expanded=True):
+    with st.expander("结论与证据表（来源 / 证据 / 置信度 / 数据更新时间）", expanded=False):
         st.dataframe(pd.DataFrame(run.evidence_table), hide_index=True, width="stretch")
     with st.expander("Markdown 调研报告", expanded=False):
         st.markdown(run.report_markdown)
@@ -754,20 +750,19 @@ def _fill_chat_preset(options: dict[str, str], label: str) -> None:
 
 def _render_research_chat_tab(services: dict[str, Any]) -> None:
     settings = services["settings"]
-    st.markdown("#### 场景：用自然语言发起选品请求（文档 11 个模拟问题可直接填入）")
-    st.caption(
-        "规则优先识别 11 种意图（LLM 可用时仅对歧义问句辅助分类，失败回退规则）："
-        "完整调研走九步 Pipeline（结果同步到「九步选品调研」页签）；单工具只执行对应阶段并复用 6 小时缓存；"
-        "无法识别或单工具失败按 FR-002 降级为通用问答。利润测算支持人民币成本（按 7.1 汇率折算 USD）；"
-        "供应商寻源支持「采购单价不超过 X 元人民币」「起订量不超过 N 件」条件解析。"
-    )
     llm_state = "已配置" if settings.llm_credentials_ready() else "未配置（问答走内置知识库）"
     st.caption(
-        f"当前 LLM：{settings.resolved_llm_provider} / {llm_state}；默认站点 {settings.default_site}；"
-        "CLI：python -m src.interface.cli"
+        f"自然语言发起：规则优先识别 11 类意图 → 完整调研 / 单工具 / 通用问答；"
+        f"LLM {settings.resolved_llm_provider}（{llm_state}），默认站点 {settings.default_site}"
     )
 
     with st.expander("意图与口径说明（11 类意图）", expanded=False):
+        st.caption(
+            "完整调研走九步 Pipeline（结果同步到「九步选品调研」页签）；单工具只执行对应阶段并复用 6 小时缓存；"
+            "无法识别或单工具失败降级为通用问答。利润测算支持人民币成本（按 7.1 汇率折算 USD）；"
+            "供应商寻源支持「采购单价不超过 X 元人民币」「起订量不超过 N 件」条件解析。"
+            "CLI：python -m src.interface.cli"
+        )
         st.dataframe(pd.DataFrame([
             {"意图": INTENT_LABELS[k], "key": k, "说明": v}
             for k, v in INTENT_DESCRIPTIONS.items()
@@ -780,7 +775,7 @@ def _render_research_chat_tab(services: dict[str, Any]) -> None:
     pc1, pc2 = st.columns([5, 1])
     with pc1:
         selected_label = st.selectbox(
-            "文档示例问题（01_选品调研九步流程业务说明.md · 11 个模拟问题）",
+            "示例问题（11 个）",
             options=list(preset_options), key="pr-chat-preset",
         )
     with pc2:
@@ -843,8 +838,9 @@ def _render_research_chat_tab(services: dict[str, Any]) -> None:
             c1.metric("流程状态", run.status)
             c2.metric("显式降级步骤", f"{sum(1 for s in run.stages if getattr(s, 'degraded', False))}/9")
             c3.metric("缓存命中", len(run.cache_hits))
-            st.info("九步结果、证据表与报告已同步到「九步选品调研」页签，下方为 Markdown 报告。")
-            st.markdown(run.report_markdown)
+            st.info("九步结果、证据表与报告已同步到「九步选品调研」页签；下方可展开查看 Markdown 报告。")
+            with st.expander("Markdown 调研报告（同步自九步调研）", expanded=False):
+                st.markdown(run.report_markdown)
         elif resp.route == "tool" and resp.stage is not None:
             st.markdown(f"#### 单工具结果：{STAGE_LABELS.get(resp.stage.stage, resp.stage.stage)}")
             _render_research_stage(resp.stage)
@@ -871,12 +867,17 @@ def _render_research_chat_tab(services: dict[str, Any]) -> None:
 def render_product_research_page(services: dict[str, Any], spec: dict[str, Any] | None = None) -> None:
     spec = spec or {}
     st.header(_PAGE_TITLE)
-    if spec.get("goal"):
-        st.write(spec["goal"])
-    if spec.get("note"):
-        st.info(spec["note"])
-    st.caption(_DATA_SOURCE_CAPTION)
-    tab_pipeline, tab_chat = st.tabs(["九步选品调研", "智能助手（意图识别 / 单工具 / 通用问答）"])
+    st.caption(
+        "输入品类关键词跑九步调研并输出报告；或到「智能助手」用自然语言发起。"
+        "只读抓取，估算指标逐项标注，渠道不可用即显式降级。"
+    )
+    with st.expander("口径与数据源说明", expanded=False):
+        if spec.get("goal"):
+            st.write(spec["goal"])
+        if spec.get("note"):
+            st.caption(spec["note"])
+        st.caption(_DATA_SOURCE_CAPTION)
+    tab_pipeline, tab_chat = st.tabs(["九步选品调研", "智能助手"])
     with tab_pipeline:
         _render_research_pipeline_tab(services)
     with tab_chat:

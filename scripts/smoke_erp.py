@@ -1,11 +1,11 @@
-"""真实只读冒烟：认证 + 25 个只读 GET 接口 = 26/26。
+"""真实只读冒烟：认证 + 27 个只读 GET 接口 = 28/28。
 
 用法（凭据仅通过环境变量，不写入代码/日志）：
     set ERP_APP_ID / ERP_APP_SECRET / ERP_VERIFY_SSL=false
     python scripts/smoke_erp.py [--json-out output/smoke_erp_report.json]
 
-只调用：POST access-token（认证）与 25 个 GET 只读接口；不调用任何采购写接口。
-退出码：0 = 26/26 通过；1 = 存在失败；2 = 凭据未配置。
+只调用：POST access-token（认证）与 27 个 GET 只读接口；不调用任何采购写接口。
+退出码：0 = 28/28 通过；1 = 存在失败；2 = 凭据未配置。
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def _print_rows(rows: list[dict[str, Any]]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="ERP 26 接口只读冒烟")
+    parser = argparse.ArgumentParser(description="ERP 28 接口只读冒烟")
     parser.add_argument("--json-out", default="", help="可选：写入 JSON 报告的路径")
     args = parser.parse_args()
 

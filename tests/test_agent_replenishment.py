@@ -308,3 +308,51 @@ def test_shared_empty_ledger_instance_is_not_replaced():
     assert agent.ledger is ledger  # 空账本 len==0 不能被 `or` 当假值替换
     agent.run(build_demo_inputs(), idempotency_key="K-SHARED")
     assert len(ledger) == 1
+
+
+def test_build_erp_inputs_supplier_status_and_quote_window_by_as_of():
+    """供应商在用状态（启用/合作中/正常）视为合规；报价有效期按 as_of 判定而非拉取日状态。"""
+    base = {
+        "products": [{"sku": "SKU-X", "cost": "10", "moq": 10, "procurement_lead_days": 5, "default_carton_qty": 10}],
+        "replenishment": [{"sku": "SKU-X", "safety_days": 7, "created_at": "2026-02-01T00:00:00+00:00"}],
+        "sales_orders": [
+            {"sku": "SKU-X", "order_time": "2026-03-10 10:00:00", "status_text": "已发货",
+             "item_list": [{"sku": "SKU-X", "quantity": 30}]},
+        ],
+        "inventory": [
+            {"sku": "SKU-X", "warehouse_name": "本地仓", "quantity": 20, "available": 15},
+            {"sku": "SKU-X", "warehouse_name": "美国FBA平台仓", "quantity": 10, "available": 8},
+        ],
+        "shipments": [],
+    }
+    quotes = [
+        # 拉取日看 status=expired，但 valid 窗口覆盖 as_of=2026-03-31 → 应按有效期视为有效
+        {"supplier_code": "SUP-1", "sku": "SKU-X", "unit_price": "9.50", "lead_days": 4,
+         "minimum_quantity": 10, "enabled": True, "version": 1, "status": "expired",
+         "valid_from": "2026-03-01", "valid_to": "2026-04-30"},
+        # 窗口已过期 → 必须剔除
+        {"supplier_code": "SUP-3", "sku": "SKU-X", "unit_price": "8.00", "lead_days": 3,
+         "minimum_quantity": 10, "enabled": True, "version": 1, "status": "expired",
+         "valid_from": "2025-01-01", "valid_to": "2025-12-31"},
+    ]
+    suppliers = [
+        {"supplier_code": "SUP-1", "name": "合作中供应商", "status_text": "合作中"},
+        {"supplier_code": "SUP-2", "name": "正常供应商", "status_text": "正常"},
+        {"supplier_code": "SUP-3", "name": "过期报价供应商", "status_text": "启用"},
+        {"supplier_code": "SUP-4", "name": "停用供应商", "status_text": "停用"},
+    ]
+    data = {**base, "supplier_quotes": quotes, "suppliers": suppliers}
+    inp = build_erp_inputs(_FakeERP(data), sku="SKU-X", as_of=date(2026, 3, 31), budget_limit="10000")
+    assert [(o.supplier_code, o.compliance) for o in inp.offers] == [("SUP-1", "ok")]
+
+    # 正常状态同样合规；停用不合规（pending → 硬过滤）
+    data2 = {**base, "suppliers": suppliers, "supplier_quotes": [
+        {"supplier_code": "SUP-2", "sku": "SKU-X", "unit_price": "9.00", "lead_days": 4,
+         "minimum_quantity": 10, "enabled": True, "version": 1, "status": "effective",
+         "valid_from": "2026-01-01", "valid_to": "2026-12-31"},
+        {"supplier_code": "SUP-4", "sku": "SKU-X", "unit_price": "7.00", "lead_days": 4,
+         "minimum_quantity": 10, "enabled": True, "version": 1, "status": "effective",
+         "valid_from": "2026-01-01", "valid_to": "2026-12-31"},
+    ]}
+    inp2 = build_erp_inputs(_FakeERP(data2), sku="SKU-X", as_of=date(2026, 3, 31), budget_limit="10000")
+    assert [(o.supplier_code, o.compliance) for o in inp2.offers] == [("SUP-2", "ok"), ("SUP-4", "pending")]
